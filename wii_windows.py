@@ -5,8 +5,8 @@
 
 Usa la misma lógica que en Linux (wii_gamepad.py: perfiles, combinaciones y modo mouse)
 y solo cambia lo que depende del sistema: lee el Wiimote por HID, crea el mando con
-ViGEmBus (vgamepad) y mueve el mouse con SendInput. Por ahora solo el Wiimote, sin
-Nunchuk, Classic, acelerómetro ni Motion Plus.
+ViGEmBus (vgamepad) y mueve el mouse con SendInput. Por ahora el Wiimote y el Classic
+Controller (o Classic Pro); todavía sin Nunchuk, acelerómetro ni Motion Plus.
 
     python wii_windows.py                  # usa el perfil activo de config.json
     python wii_windows.py --perfiles       # lista los perfiles
@@ -35,6 +35,37 @@ XUSB = {e.BTN_A: "A", e.BTN_B: "B", e.BTN_X: "X", e.BTN_Y: "Y",
         e.BTN_THUMBL: "LEFT_THUMB", e.BTN_THUMBR: "RIGHT_THUMB"}
 CRUCETA = ("DPAD_LEFT", "DPAD_RIGHT", "DPAD_UP", "DPAD_DOWN")
 REINTENTO = 3  # s antes de volver a probar un Wiimote emparejado que no respondió (apagado)
+
+# Accesorios (wiibrew.org/wiki/Wiimote/Extension_Controllers). Se activan sin cifrado
+# escribiendo 0x55 en 0xA400F0 y 0x00 en 0xA400FB; luego su id está en 0xA400FA.
+MODO_EXTENSION = bytes((0x12, 0x00, 0x32))  # botones + 8 bytes del accesorio
+LEER_ID = bytes((0x17, 0x04, 0xA4, 0x00, 0xFA, 0x00, 0x06))
+ID_CLASSIC = bytes((0xA4, 0x20, 0x01, 0x01))  # el Classic y el Classic Pro (este empieza por 01)
+ID_NUNCHUK = bytes((0xA4, 0x20, 0x00, 0x00))
+# Botones del Classic: id de wii_gamepad.CLASSIC_BUTTONS -> (byte, bit). Apretado vale 0.
+BOTONES_CLASSIC = {
+    "cRight": (4, 0x80), "cDown": (4, 0x40), "cL": (4, 0x20), "c-": (4, 0x10), "cHome": (4, 0x08),
+    "c+": (4, 0x04), "cR": (4, 0x02),
+    "cZL": (5, 0x80), "cB": (5, 0x40), "cY": (5, 0x20), "cA": (5, 0x10), "cX": (5, 0x08), "cZR": (5, 0x04),
+    "cLeft": (5, 0x02), "cUp": (5, 0x01),
+}
+
+
+def escribir_registro(direccion, valor):
+    return bytes((0x16, 0x04, *direccion.to_bytes(3, "big"), 1, valor)) + bytes(15)
+
+
+ACTIVAR_EXTENSION = (escribir_registro(0xA400F0, 0x55), escribir_registro(0xA400FB, 0x00), LEER_ID)
+
+
+def classic(ext):
+    """Los 6 bytes del Classic: (ids apretados, {eje: valor}), con los valores que da hid-wiimote
+    (sticks en -32..31, y hacia arriba positivo), así el resto del puente los trata igual."""
+    pulsados = {src for src, (byte, bit) in BOTONES_CLASSIC.items() if not ext[byte] & bit}
+    lx, ly = ext[0] & 0x3F, ext[1] & 0x3F
+    rx = ((ext[0] >> 3) & 0x18 | (ext[1] >> 5) & 0x06 | (ext[2] >> 7) & 0x01) << 1
+    ry = (ext[2] & 0x1F) << 1
+    return pulsados, {e.ABS_HAT1X: lx - 0x20, e.ABS_HAT1Y: ly - 0x20, e.ABS_HAT2X: rx - 0x20, e.ABS_HAT2Y: ry - 0x20}
 
 
 # --- mando virtual -----------------------------------------------------------------
@@ -236,6 +267,9 @@ class WiimoteWindows:
         self.fd = id(self)
         self.vibrando = 0
         self.anteriores = set()  # botones que estaban apretados
+        self.con_extension = False  # hay algo enchufado abajo
+        self.extension = None  # None, "activando", "classic", "nunchuk" u "otro"
+        self.anteriores_classic, self.ejes = set(), {}
 
     def enviar(self, reporte):
         datos = bytearray(reporte)
@@ -246,7 +280,7 @@ class WiimoteWindows:
         return self.enviar((0x11, 0x10 << (numero - 1) & 0xF0))
 
     def modo_botones(self):
-        self.enviar(wp.MODO_BOTONES)
+        self.enviar(MODO_EXTENSION if self.con_extension else wp.MODO_BOTONES)
 
     def pedir_estado(self):
         self.enviar(wp.PEDIR_ESTADO)
@@ -258,13 +292,18 @@ class WiimoteWindows:
             self.enviar((0x10, 0x00))
 
     def eventos(self):
-        """Lee todo lo que llegó. Devuelve [("boton", código evdev, 0/1), ("pila", %), ...].
+        """Lee todo lo que llegó. Devuelve una lista de ("boton", código, 0/1), ("pila", %),
+        ("extension", nombre o None), ("classic", código, 0/1) y ("eje", código, valor).
         Si el Wiimote se desconectó, deja pasar el OSError."""
         salida = []
         while (reporte := self.mando.leer(0)) is not None:
             if (nivel := wp.pila(reporte)) is not None:
                 salida.append(("pila", nivel))
-                self.modo_botones()  # tras un reporte de estado hay que repetir el modo
+                self.estado(reporte[3] & 0x02, salida)
+            elif reporte[0] == 0x21 and len(reporte) >= 12 and reporte[4:6] == b"\x00\xFA":
+                self.identificar(reporte, salida)
+            elif reporte[0] == 0x32 and self.extension == "classic" and len(reporte) >= 9:
+                self.leer_classic(reporte[3:9], salida)
             pulsados = wp.botones(reporte)
             if pulsados is None:
                 continue
@@ -275,6 +314,43 @@ class WiimoteWindows:
                 salida.append(("boton", wg.SOURCES[src][0], 1))
             self.anteriores = pulsados
         return salida
+
+    def estado(self, enchufado, salida):
+        """Llega un reporte de estado: al enchufar o quitar un accesorio, o porque se pidió."""
+        self.con_extension = bool(enchufado)
+        if enchufado and self.extension is None:
+            self.extension = "activando"
+            for reporte in ACTIVAR_EXTENSION:
+                self.enviar(reporte)
+        elif not enchufado and self.extension is not None:
+            if self.extension != "activando":
+                salida.append(("extension", None))
+            self.extension = None
+            self.anteriores_classic, self.ejes = set(), {}
+        self.modo_botones()  # tras un reporte de estado hay que repetir el modo
+
+    def identificar(self, reporte, salida):
+        if self.extension != "activando":
+            return
+        if reporte[3] & 0x0F:  # error de lectura: se reintenta en el próximo estado
+            self.extension = None
+            return
+        ident = reporte[8:12]
+        self.extension = "classic" if ident == ID_CLASSIC else "nunchuk" if ident == ID_NUNCHUK else "otro"
+        salida.append(("extension", self.extension))
+        self.modo_botones()
+
+    def leer_classic(self, ext, salida):
+        pulsados, ejes = classic(ext)
+        for src in sorted(self.anteriores_classic - pulsados):
+            salida.append(("classic", wg.CLASSIC_BUTTONS[src][0], 0))
+        for src in sorted(pulsados - self.anteriores_classic):
+            salida.append(("classic", wg.CLASSIC_BUTTONS[src][0], 1))
+        self.anteriores_classic = pulsados
+        for code, valor in ejes.items():
+            if self.ejes.get(code) != valor:
+                salida.append(("eje", code, valor))
+        self.ejes = ejes
 
     def cerrar(self):
         self.mando.cerrar()
@@ -288,7 +364,7 @@ class RumbleWindows(wg.Rumble):
 
 
 class PlayerWindows(wg.Player):
-    """Un jugador de wii_gamepad con el Wiimote leído por HID y sin accesorios."""
+    """Un jugador de wii_gamepad con el Wiimote leído por HID. De los accesorios, solo el Classic."""
 
     def __init__(self, bridge, wiimote, number, pad):
         super().__init__(bridge, wiimote.path, wiimote, number, pad)
@@ -318,10 +394,35 @@ class PlayerWindows(wg.Player):
         for tipo, *datos in self.wiimote.eventos():
             if tipo == "pila":
                 self.battery_reads.append(datos[0])
+            elif tipo == "extension":
+                self.cambiar_extension(datos[0])
+            elif tipo == "eje":
+                code, raw = datos
+                if code not in self.classic_center:
+                    # El primer dato es el reposo, salvo que el stick se estuviera moviendo.
+                    self.classic_center[code] = raw if abs(raw) <= wg.CLASSIC_REST else 0
+                    self.make_axes()
+                self.handle_classic_axis(code, raw)
             else:
                 self.last_input = time.monotonic()
-                self.handle_button(*datos)
+                self.handle_button(*datos, classic=tipo == "classic")
         self.pad.syn()
+
+    def cambiar_extension(self, nombre):
+        for viejo in list(self.extras):
+            del self.extras[viejo]
+            self.forget_extra(viejo)
+            print(f"[{self.label}] Classic Controller desconectado")
+        if nombre == "classic":
+            self.extras[wg.CLASSIC] = True
+            self.classic_center = {}
+            self.make_axes()
+            print(f"[{self.label}] Classic Controller conectado")
+        elif nombre == "nunchuk":
+            print(f"[{self.label}] Nunchuk conectado: en Windows todavía no se lee")
+        elif nombre:
+            print(f"[{self.label}] Accesorio desconocido conectado: no se lee")
+        self.bridge.state_dirty = True
 
     def tick(self, now):
         if now - self.last_battery > wg.BATTERY_CHECK:

@@ -1222,6 +1222,14 @@ class Player:
         self.bridge.state_dirty = True
         self.devices.pop(d.fd, None)
         d.close()
+        self.forget_extra(name)
+        if gone:
+            self.stale.add(d.path)
+            if name in (NUNCHUK, CLASSIC):
+                self.unplugged[name] = time.monotonic()
+
+    def forget_extra(self, name):
+        """Suelta lo que tenía apretado un accesorio que se acaba de quitar."""
         self.pad.reset()
         if name == NUNCHUK:
             self.mouse_stick = [0.0, 0.0]
@@ -1237,10 +1245,6 @@ class Player:
                 self.down.difference_update(CLASSIC_MOUSE_ALIAS.values())
                 self.bridge.mouse.reset()
                 self.chords.reset()
-        if gone:
-            self.stale.add(d.path)
-            if name in (NUNCHUK, CLASSIC):
-                self.unplugged[name] = time.monotonic()
 
     def scan(self):
         present = set(evdev.list_devices())
@@ -1275,17 +1279,7 @@ class Player:
                 self.last_input = time.monotonic()
                 self.handle_button(ev.code, ev.value, classic=dev.name == CLASSIC)
             elif ev.type == e.EV_ABS and dev.name == CLASSIC and ev.code in CLASSIC_STICK_AXES:
-                stick, i = CLASSIC_STICK_AXES[ev.code]
-                value = self.classic_axes[ev.code].convert(ev.value)
-                if abs(value) > ACTIVITY:
-                    self.last_input = time.monotonic()
-                if self.bridge.learning:
-                    self.learn_stick("classic_" + stick + "stick", i, value)
-                elif self.mouse_mode:
-                    if stick == "l":  # el stick izquierdo mueve el puntero
-                        self.mouse_stick[i] = value
-                else:
-                    self.handle_stick(p["classic_" + stick + "stick"], i, value, "classic_" + stick)
+                self.handle_classic_axis(ev.code, ev.value)
             elif ev.type == e.EV_ABS and dev.name == NUNCHUK and ev.code in (e.ABS_HAT0X, e.ABS_HAT0Y):
                 i = ev.code == e.ABS_HAT0Y
                 value = self.nunchuk_axes[i].convert(ev.value)
@@ -1319,6 +1313,20 @@ class Player:
                     self.handle_stick(p["gyro"], GYRO_AXES[ev.code][0], value)
             elif ev.type == e.EV_SYN:
                 self.pad.syn()
+
+    def handle_classic_axis(self, code, raw):
+        """Un eje de los sticks del Classic, en crudo (code es uno de CLASSIC_STICK_AXES)."""
+        stick, i = CLASSIC_STICK_AXES[code]
+        value = self.classic_axes[code].convert(raw)
+        if abs(value) > ACTIVITY:
+            self.last_input = time.monotonic()
+        if self.bridge.learning:
+            self.learn_stick("classic_" + stick + "stick", i, value)
+        elif self.mouse_mode:
+            if stick == "l":  # el stick izquierdo mueve el puntero
+                self.mouse_stick[i] = value
+        else:
+            self.handle_stick(self.profile["classic_" + stick + "stick"], i, value, "classic_" + stick)
 
     def handle_button(self, code, value, classic=False):
         src = (CLASSIC_OF if classic else SOURCE_OF).get(code)

@@ -93,7 +93,9 @@ DERECHA = botones(0x02, 0)
 MAS_MENOS = botones(0x10, 0x10)
 
 
-class Puente(unittest.TestCase):
+class Base(unittest.TestCase):
+    """Un puente con un Wiimote falso enchufado en RUTA."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.config = Path(self.tmp.name) / "config.json"
@@ -136,6 +138,8 @@ class Puente(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.bridge.reload()
 
+
+class Puente(Base):
     def test_conecta_enciende_su_led_y_pide_botones_y_estado(self):
         self.assertIsNotNone(self.conectar())
         self.assertEqual(self.mando.escritos[:3], [bytes((0x11, 0x10)), wp.MODO_BOTONES, wp.PEDIR_ESTADO])
@@ -254,6 +258,117 @@ class Puente(unittest.TestCase):
         p.wiimote.vibrando = 1
         p.wiimote.leds(2)
         self.assertEqual(self.mando.escritos[-1], bytes((0x11, 0x21)))
+
+
+REPOSO_CLASSIC = bytes((0xA0, 0x20, 0x10, 0x00, 0xFF, 0xFF))  # sticks al centro, nada apretado
+
+
+def estado(enchufado):
+    return bytes((0x20, 0, 0, 0x02 if enchufado else 0, 0, 0, 0xC8))
+
+
+def id_leido(ident, error=0):
+    return bytes((0x21, 0, 0, 0x50 | error, 0x00, 0xFA, *ident)) + bytes(10)
+
+
+def con_classic(ext, byte0=0, byte1=0):
+    return bytes((0x32, byte0, byte1, *ext, 0, 0))
+
+
+class Classic(Base):
+    def enchufar(self, primer_byte=0x00):
+        p = self.conectar()
+        antes = len(self.mando.escritos)
+        self.pulsar(estado(True))
+        self.assertEqual(self.mando.escritos[antes:], [*ww.ACTIVAR_EXTENSION, ww.MODO_EXTENSION])
+        self.pulsar(id_leido((primer_byte, 0x00, 0xA4, 0x20, 0x01, 0x01)))
+        self.assertIn(wg.CLASSIC, p.extras)
+        self.pulsar(con_classic(REPOSO_CLASSIC))
+        return p
+
+    def test_decodificar(self):
+        self.assertEqual(ww.classic(REPOSO_CLASSIC),
+                         (set(), {wg.e.ABS_HAT1X: 0, wg.e.ABS_HAT1Y: 0, wg.e.ABS_HAT2X: 0, wg.e.ABS_HAT2Y: 0}))
+        todo = ww.classic(bytes((0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00)))
+        self.assertEqual(todo[0], set(ww.BOTONES_CLASSIC))
+        self.assertEqual(set(todo[1].values()), {31, 30})  # izq. de 6 bits, der. de 5
+        self.assertEqual(set(ww.BOTONES_CLASSIC), set(wg.CLASSIC_BUTTONS))
+
+    def test_botones_por_posicion_como_en_xbox(self):
+        self.enchufar()
+        ext = bytearray(REPOSO_CLASSIC)
+        ext[5] &= ~0x40  # b, abajo = A de Xbox
+        self.pulsar(con_classic(ext))
+        self.assertEqual(self.gamepad.botones, {"A"})
+        ext[5] &= ~0x80  # ZL = LT
+        self.pulsar(con_classic(ext))
+        self.assertEqual(self.gamepad.estado["lt"], 255)
+        self.pulsar(con_classic(REPOSO_CLASSIC))
+        self.assertEqual(self.gamepad.botones, set())
+        self.assertEqual(self.gamepad.estado["lt"], 0)
+
+    def test_classic_pro(self):
+        self.enchufar(primer_byte=0x01)
+
+    def test_sticks(self):
+        self.enchufar()
+        ext = bytearray(REPOSO_CLASSIC)
+        ext[0] = (ext[0] & 0xC0) | 0x3F  # izquierdo a la derecha del todo
+        ext[1] = (ext[1] & 0xC0) | 0x3F  # y arriba del todo
+        self.pulsar(con_classic(ext))
+        x, y = self.gamepad.estado["l"]
+        self.assertGreater(x, 30000)
+        self.assertGreater(y, 30000)  # XInput: arriba es positivo
+        ext[2] = (ext[2] & 0xE0) | 0x00  # derecho abajo del todo
+        self.pulsar(con_classic(ext))
+        self.assertLess(self.gamepad.estado["r"][1], -30000)
+
+    def test_reposo_movido_al_enchufarlo_no_se_toma_como_centro(self):
+        p = self.conectar()
+        self.pulsar(estado(True), id_leido((0, 0, 0xA4, 0x20, 0x01, 0x01)))
+        ext = bytearray(REPOSO_CLASSIC)
+        ext[0] = (ext[0] & 0xC0) | 0x3F  # empujado al tope
+        self.pulsar(con_classic(ext))
+        self.assertEqual(p.classic_center[wg.e.ABS_HAT1X], 0)
+
+    def test_quitarlo_suelta_todo(self):
+        p = self.enchufar()
+        ext = bytearray(REPOSO_CLASSIC)
+        ext[5] &= ~0x40
+        self.pulsar(con_classic(ext))
+        self.pulsar(estado(False))
+        self.assertNotIn(wg.CLASSIC, p.extras)
+        self.assertEqual(self.gamepad.botones, set())
+        self.assertEqual(self.mando.escritos[-1], wp.MODO_BOTONES)
+
+    def test_modo_mouse_con_el_classic(self):
+        self.enchufar()
+        ext = bytearray(REPOSO_CLASSIC)
+        ext[4] &= ~(0x04 | 0x10)  # + y −
+        self.pulsar(con_classic(ext), con_classic(REPOSO_CLASSIC))
+        self.assertIsNotNone(self.bridge.mouse_owner)
+        self.enviados.clear()
+        ext = bytearray(REPOSO_CLASSIC)
+        ext[5] &= ~0x40  # b hace de A del Wiimote: clic
+        self.pulsar(con_classic(ext))
+        self.assertIn(("mouse", 0x0002, 0), self.enviados)
+
+    def test_nunchuk_avisa_y_no_rompe(self):
+        p = self.conectar()
+        salida = io.StringIO()
+        self.mando.reportes.extend((estado(True), id_leido((0, 0, 0xA4, 0x20, 0, 0))))
+        with contextlib.redirect_stdout(salida):
+            p.leer()
+        self.assertIn("Nunchuk", salida.getvalue())
+        self.assertEqual(p.extras, {})
+
+    def test_error_al_leer_el_id_reintenta(self):
+        p = self.conectar()
+        self.pulsar(estado(True), id_leido((0,) * 6, error=0x07))
+        self.assertEqual(p.extras, {})
+        antes = len(self.mando.escritos)
+        self.pulsar(estado(True))
+        self.assertEqual(self.mando.escritos[antes:antes + 3], list(ww.ACTIVAR_EXTENSION))
 
 
 class SinEvdev(unittest.TestCase):
