@@ -11,6 +11,7 @@ deja teclearlos, pero su API sí los acepta. Sigue los mismos pasos que Dolphin
     python wii_windows_pair.py --rapido  # 1+2: sin PIN, pero hay que repetirlo cada vez
     python wii_windows_pair.py --olvidar # quita los Wiimotes guardados en Windows
     python wii_windows_pair.py --probar  # enciende el LED 1 y muestra los botones que pulsas
+    python wii_windows_pair.py --xbox    # y además los manda a un mando de Xbox virtual
 """
 import argparse
 import ctypes
@@ -299,8 +300,9 @@ def pila(reporte):
     return min(100, reporte[6] * 100 // PILA_LLENA)
 
 
-def probar(mando, duracion=None, salida=sys.stdout):
-    """Enciende el LED 1 y muestra los botones hasta Ctrl+C. Devuelve False si el mando no responde."""
+def escuchar(mando, al_cambiar, duracion=None, salida=sys.stdout):
+    """Enciende el LED 1 y llama a al_cambiar(pulsados) cada vez que cambian los botones,
+    hasta Ctrl+C. Devuelve False si el mando no responde."""
     metodo = mando.escribir(LED_1)
     if not metodo:
         return False
@@ -320,10 +322,60 @@ def probar(mando, duracion=None, salida=sys.stdout):
             pulsados = botones(reporte)
             if pulsados is not None and pulsados != anteriores:
                 print("Botones: " + (" ".join(pulsados) or "(ninguno)"), file=salida, flush=True)
+                al_cambiar(pulsados)
                 anteriores = pulsados
     except KeyboardInterrupt:
         pass
     return True
+
+
+def probar(mando, duracion=None, salida=sys.stdout):
+    """Solo muestra los botones."""
+    return escuchar(mando, lambda _p: None, duracion, salida)
+
+
+# Mapeo fijo de la prueba: Wiimote en vertical. Los valores son los nombres de
+# vgamepad.XUSB_BUTTON sin el prefijo XUSB_GAMEPAD_.
+XBOX = {
+    "A": "A", "B": "B", "1": "X", "2": "Y",
+    "Arriba": "DPAD_UP", "Abajo": "DPAD_DOWN", "Izquierda": "DPAD_LEFT", "Derecha": "DPAD_RIGHT",
+    "+": "START", "-": "BACK", "Home": "GUIDE",
+}
+
+
+class PadXbox:
+    """Lleva los botones del Wiimote al mando virtual de vgamepad (o a uno falso en las pruebas)."""
+
+    def __init__(self, pad, constantes):
+        self.pad, self.constantes = pad, constantes
+
+    def aplicar(self, pulsados):
+        for wii, xbox in XBOX.items():
+            boton = self.constantes[xbox]
+            if wii in pulsados:
+                self.pad.press_button(button=boton)
+            else:
+                self.pad.release_button(button=boton)
+        self.pad.update()
+
+    def soltar_todo(self):
+        self.aplicar([])
+
+
+def crear_pad_xbox(parser):
+    """El mando de Xbox virtual de ViGEmBus, o sale explicando qué falta instalar."""
+    try:
+        import vgamepad
+    except ImportError:
+        parser.exit(1, "Falta vgamepad. Instálalo con:  python -m pip install vgamepad\n"
+                       "Si te ofrece instalar ViGEmBus, acepta.\n")
+    try:
+        pad = vgamepad.VX360Gamepad()
+    except Exception as e:  # vgamepad lanza AssertionError u OSError según la versión
+        parser.exit(1, f"No se pudo crear el mando virtual ({e}).\n"
+                       "Instala ViGEmBus: https://github.com/nefarius/ViGEmBus/releases y reinicia.\n")
+    constantes = {x: getattr(vgamepad.XUSB_BUTTON, "XUSB_GAMEPAD_" + x) for x in XBOX.values()}
+    return PadXbox(pad, constantes)
 
 
 class SpDeviceInterfaceData(ctypes.Structure):
@@ -498,19 +550,24 @@ def abrir_wiimotes(hid, setupapi, kernel32):
         yield ruta, MandoHid(hid, kernel32, handle, caps.OutputReportByteLength, caps.InputReportByteLength)
 
 
-def probar_en_windows(parser):
+def probar_en_windows(parser, xbox=False):
+    pad = crear_pad_xbox(parser) if xbox else None
+    if pad:
+        print("Mando de Xbox virtual creado.")
     hid, setupapi, kernel32 = cargar_hid()
     vistos = 0
     for ruta, mando in abrir_wiimotes(hid, setupapi, kernel32):
         vistos += 1
         print(f"Wiimote HID: {ruta}")
         try:
-            if probar(mando):
+            if escuchar(mando, pad.aplicar if pad else lambda _p: None):
                 return
             print("No acepta reportes: probablemente está dormido.", file=sys.stderr)
         except OSError as e:
             parser.exit(1, f"{e}\n")
         finally:
+            if pad:
+                pad.soltar_todo()
             mando.cerrar()
     if vistos:
         parser.exit(1, "Pulsa cualquier botón del Wiimote para que se conecte y reinténtalo.\n")
@@ -524,11 +581,13 @@ def main():
     parser.add_argument("--diagnostico", action="store_true", help="mostrar lo que ve Windows, sin emparejar")
     parser.add_argument("--probar", action="store_true",
                         help="encender el LED 1 y mostrar los botones del Wiimote ya emparejado")
+    parser.add_argument("--xbox", action="store_true",
+                        help="como --probar, y además manejar un mando de Xbox virtual (ViGEmBus)")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.exit(1, "Esto solo funciona en Windows.\n")
-    if args.probar:
-        probar_en_windows(parser)
+    if args.probar or args.xbox:
+        probar_en_windows(parser, xbox=args.xbox)
         return
 
     api = cargar_api()

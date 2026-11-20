@@ -273,6 +273,25 @@ class Hid(unittest.TestCase):
         self.assertFalse(wp.probar(mando, duracion=0.05, salida=io.StringIO()))
         self.assertEqual(mando.escritos, [wp.LED_1])
 
+    def test_xbox_pulsa_y_suelta(self):
+        class PadFalso:
+            def __init__(self): self.pulsados, self.updates = set(), 0
+            def press_button(self, button): self.pulsados.add(button)
+            def release_button(self, button): self.pulsados.discard(button)
+            def update(self): self.updates += 1
+
+        falso = PadFalso()
+        pad = wp.PadXbox(falso, {x: x for x in wp.XBOX.values()})
+        mando = MandoFalso(bytes((0x30, 0x08, 0x08)))
+        wp.escuchar(mando, pad.aplicar, duracion=0.05, salida=io.StringIO())
+        self.assertEqual(falso.pulsados, {"DPAD_UP", "A"})
+        pad.soltar_todo()
+        self.assertEqual(falso.pulsados, set())
+        self.assertEqual(falso.updates, 2)
+
+    def test_xbox_cubre_todos_los_botones(self):
+        self.assertEqual(set(wp.XBOX), {n for _, _, n in wp.BOTONES})
+
     def test_escribir_rellena_y_recuerda_el_metodo_que_sirve(self):
         class Kernel:
             def CreateEventW(self, *_): return 1
