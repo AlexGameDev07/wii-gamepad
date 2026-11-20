@@ -426,6 +426,7 @@ def cargar_hid():
         ("kernel32", "WriteFile", b, [h, p, d, p, p]),
         ("kernel32", "GetOverlappedResult", b, [h, p, p, b]),
         ("kernel32", "WaitForSingleObject", d, [h, d]),
+        ("kernel32", "WaitForMultipleObjects", d, [d, p, b, d]),
         ("kernel32", "CancelIo", b, [h]),
         ("kernel32", "CloseHandle", b, [h]),
     ):
@@ -530,24 +531,30 @@ class MandoHid:
         self.k.CloseHandle(self.handle)
 
 
+def abrir_wiimote(hid, kernel32, ruta):
+    """El dispositivo HID de esa ruta abierto como MandoHid, o None si no es un Wiimote."""
+    handle = kernel32.CreateFileW(ruta, 0xC0000000, 0x3, None, 3, 0x40000000, None)  # R/W, compartido, OVERLAPPED
+    if handle in (None, INVALID_HANDLE):
+        return None
+    attrs = HiddAttributes(Size=ctypes.sizeof(HiddAttributes))
+    if not hid.HidD_GetAttributes(handle, ctypes.byref(attrs)) or \
+            attrs.VendorID != NINTENDO or attrs.ProductID not in PRODUCTOS:
+        kernel32.CloseHandle(handle)
+        return None
+    caps = HidpCaps()
+    datos = ctypes.c_void_p()
+    if hid.HidD_GetPreparsedData(handle, ctypes.byref(datos)):
+        if hid.HidP_GetCaps(datos, ctypes.byref(caps)) != HIDP_STATUS_SUCCESS:
+            caps = HidpCaps()
+        hid.HidD_FreePreparsedData(datos)
+    return MandoHid(hid, kernel32, handle, caps.OutputReportByteLength, caps.InputReportByteLength)
+
+
 def abrir_wiimotes(hid, setupapi, kernel32):
     """Cada Wiimote que Windows tiene como HID, ya abierto, como (ruta, MandoHid)."""
     for ruta in rutas_hid(hid, setupapi):
-        handle = kernel32.CreateFileW(ruta, 0xC0000000, 0x3, None, 3, 0x40000000, None)  # R/W, compartido, OVERLAPPED
-        if handle in (None, INVALID_HANDLE):
-            continue
-        attrs = HiddAttributes(Size=ctypes.sizeof(HiddAttributes))
-        if not hid.HidD_GetAttributes(handle, ctypes.byref(attrs)) or \
-                attrs.VendorID != NINTENDO or attrs.ProductID not in PRODUCTOS:
-            kernel32.CloseHandle(handle)
-            continue
-        caps = HidpCaps()
-        datos = ctypes.c_void_p()
-        if hid.HidD_GetPreparsedData(handle, ctypes.byref(datos)):
-            if hid.HidP_GetCaps(datos, ctypes.byref(caps)) != HIDP_STATUS_SUCCESS:
-                caps = HidpCaps()
-            hid.HidD_FreePreparsedData(datos)
-        yield ruta, MandoHid(hid, kernel32, handle, caps.OutputReportByteLength, caps.InputReportByteLength)
+        if mando := abrir_wiimote(hid, kernel32, ruta):
+            yield ruta, mando
 
 
 def probar_en_windows(parser, xbox=False):

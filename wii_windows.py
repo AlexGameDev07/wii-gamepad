@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 AlexDev07
+"""Wii Gamepad en Windows (en pruebas): Wiimote -> mando virtual de Xbox 360.
+
+Usa la misma lógica que en Linux (wii_gamepad.py: perfiles, combinaciones y modo mouse)
+y solo cambia lo que depende del sistema: lee el Wiimote por HID, crea el mando con
+ViGEmBus (vgamepad) y mueve el mouse con SendInput. Por ahora solo el Wiimote, sin
+Nunchuk, Classic, acelerómetro ni Motion Plus.
+
+    python wii_windows.py                  # usa el perfil activo de config.json
+    python wii_windows.py --perfiles       # lista los perfiles
+    python wii_windows.py --perfil NOMBRE  # cambia el perfil activo
+
+El Wiimote se empareja antes, una sola vez, con wii_windows_pair.py.
+"""
+import argparse
+import ctypes
+import math
+import os
+import sys
+import time
+
+import wii_gamepad as wg
+import wii_windows_pair as wp
+from wii_gamepad import e
+
+# Botón del Wiimote (nombre de wii_windows_pair.BOTONES) -> id de origen de wii_gamepad.SOURCES
+ORIGEN = {"Arriba": "Up", "Abajo": "Down", "Izquierda": "Left", "Derecha": "Right",
+          "A": "A", "B": "B", "1": "1", "2": "2", "+": "+", "-": "-", "Home": "Home"}
+# Código evdev de wii_gamepad.KEY_TARGETS -> nombre en vgamepad.XUSB_BUTTON, sin XUSB_GAMEPAD_
+XUSB = {e.BTN_A: "A", e.BTN_B: "B", e.BTN_X: "X", e.BTN_Y: "Y",
+        e.BTN_TL: "LEFT_SHOULDER", e.BTN_TR: "RIGHT_SHOULDER",
+        e.BTN_SELECT: "BACK", e.BTN_START: "START", e.BTN_MODE: "GUIDE",
+        e.BTN_THUMBL: "LEFT_THUMB", e.BTN_THUMBR: "RIGHT_THUMB"}
+CRUCETA = ("DPAD_LEFT", "DPAD_RIGHT", "DPAD_UP", "DPAD_DOWN")
+REINTENTO = 3  # s antes de volver a probar un Wiimote emparejado que no respondió (apagado)
+
+
+# --- mando virtual -----------------------------------------------------------------
+
+class UiXbox:
+    """Hace de UInput para wii_gamepad.Pad: recibe eventos evdev y los pasa a vgamepad."""
+
+    def __init__(self, gamepad, botones):
+        self.g, self.botones = gamepad, botones  # botones: nombre -> constante de vgamepad
+        self.ejes = {}
+
+    def write(self, etype, code, value):
+        if etype == e.EV_KEY and code in XUSB:
+            boton = self.botones[XUSB[code]]
+            self.g.press_button(button=boton) if value else self.g.release_button(button=boton)
+        elif etype == e.EV_ABS:
+            self.ejes[code] = value
+
+    def syn(self):
+        g, eje = self.g, lambda c: self.ejes.get(c, 0)
+        g.left_trigger(value=eje(e.ABS_Z))
+        g.right_trigger(value=eje(e.ABS_RZ))
+        # En evdev el eje Y crece hacia abajo; en XInput, hacia arriba.
+        g.left_joystick(x_value=eje(e.ABS_X), y_value=-eje(e.ABS_Y))
+        g.right_joystick(x_value=eje(e.ABS_RX), y_value=-eje(e.ABS_RY))
+        x, y = eje(e.ABS_HAT0X), eje(e.ABS_HAT0Y)
+        for nombre, on in zip(CRUCETA, (x < 0, x > 0, y < 0, y > 0)):
+            g.press_button(button=self.botones[nombre]) if on else g.release_button(button=self.botones[nombre])
+        g.update()
+
+
+class PadWindows(wg.Pad):
+    """wii_gamepad.Pad sobre ViGEmBus. La vibración llega por la notificación de vgamepad."""
+
+    def __init__(self, number=1, vgamepad=None):
+        if vgamepad is None:
+            import vgamepad
+        self.phys, self.name = f"wii-gamepad/pad{number}", wg.PAD_NAME
+        self.gamepad = vgamepad.VX360Gamepad()
+        nombres = [*XUSB.values(), *CRUCETA]
+        self.ui = UiXbox(self.gamepad, {n: getattr(vgamepad.XUSB_BUTTON, "XUSB_GAMEPAD_" + n) for n in nombres})
+        self.held, self.analog, self.dirty = {}, {}, False
+        self.effects, self.playing = {}, {}
+        self.vibracion = 0.0
+        try:
+            self.gamepad.register_notification(callback_function=self._vibrar)
+        except Exception as err:  # sin vibración se puede jugar igual
+            print(f"El mando virtual {number} no recibirá vibración ({err})")
+
+    def _vibrar(self, client, target, large_motor, small_motor, led_number, user_data):
+        self.vibracion = max(large_motor, small_motor) / 255  # llega desde otro hilo
+
+    def handle_ff(self):
+        pass
+
+    def rumble_level(self, now):
+        return self.vibracion, math.inf
+
+    def close(self):
+        self.gamepad = None  # al liberarlo, vgamepad quita la vibración y el mando
+
+
+# --- mouse y teclado -----------------------------------------------------------------
+
+# Código evdev -> (tecla virtual de Windows, extendida)
+VK = {e.KEY_BACKSPACE: (0x08, False), e.KEY_TAB: (0x09, False), e.KEY_ENTER: (0x0D, False),
+      e.KEY_ESC: (0x1B, False), e.KEY_SPACE: (0x20, False),
+      e.KEY_LEFT: (0x25, True), e.KEY_UP: (0x26, True), e.KEY_RIGHT: (0x27, True), e.KEY_DOWN: (0x28, True),
+      e.KEY_SYSRQ: (0x2C, True), e.KEY_LEFTMETA: (0x5B, True),
+      e.KEY_LEFTSHIFT: (0xA0, False), e.KEY_LEFTCTRL: (0xA2, False), e.KEY_LEFTALT: (0xA4, False),
+      e.KEY_F4: (0x73, False), e.KEY_F5: (0x74, False), e.KEY_F11: (0x7A, False),
+      e.KEY_MUTE: (0xAD, True), e.KEY_VOLUMEDOWN: (0xAE, True), e.KEY_VOLUMEUP: (0xAF, True),
+      e.KEY_PLAYPAUSE: (0xB3, True),
+      e.KEY_A: (0x41, False), e.KEY_C: (0x43, False), e.KEY_T: (0x54, False), e.KEY_V: (0x56, False),
+      e.KEY_W: (0x57, False), e.KEY_X: (0x58, False), e.KEY_Z: (0x5A, False)}
+# Botón del mouse -> (flag al apretar, flag al soltar) de MOUSEINPUT
+CLICS = {e.BTN_LEFT: (0x0002, 0x0004), e.BTN_RIGHT: (0x0008, 0x0010), e.BTN_MIDDLE: (0x0020, 0x0040)}
+MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, WHEEL_DELTA = 0x0001, 0x0800, 120
+KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
+
+
+class UiSendInput:
+    """Hace de UInput para wii_gamepad.Mouse. Junta los eventos hasta syn() y los manda de una
+    vez a enviar(), como tuplas: ("mover", dx, dy), ("mouse", flags, data), ("tecla", vk, flags)."""
+
+    def __init__(self, enviar):
+        self.enviar = enviar
+        self.cola, self.dx, self.dy = [], 0, 0
+
+    def write(self, etype, code, value):
+        if etype == e.EV_REL and code == e.REL_X:
+            self.dx += value
+        elif etype == e.EV_REL and code == e.REL_Y:
+            self.dy += value
+        elif etype == e.EV_REL and code == e.REL_WHEEL:
+            self.cola.append(("mouse", MOUSEEVENTF_WHEEL, value * WHEEL_DELTA))
+        elif etype == e.EV_KEY and code in CLICS:
+            self.cola.append(("mouse", CLICS[code][0 if value else 1], 0))
+        elif etype == e.EV_KEY and code in VK:
+            vk, extendida = VK[code]
+            flags = (KEYEVENTF_EXTENDEDKEY if extendida else 0) | (0 if value else KEYEVENTF_KEYUP)
+            self.cola.append(("tecla", vk, flags))
+
+    def syn(self):
+        eventos = ([("mover", self.dx, self.dy)] if self.dx or self.dy else []) + self.cola
+        self.cola, self.dx, self.dy = [], 0, 0
+        if eventos:
+            self.enviar(eventos)
+
+    def close(self):
+        pass
+
+
+class MouseInput(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_int32), ("dy", ctypes.c_int32), ("mouseData", ctypes.c_int32),
+                ("dwFlags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class KeybdInput(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16), ("dwFlags", ctypes.c_uint32),
+                ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _Entrada(ctypes.Union):
+    _fields_ = [("mi", MouseInput), ("ki", KeybdInput), ("relleno", ctypes.c_uint8 * 32)]
+
+
+class Input(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint32), ("u", _Entrada)]
+
+
+def a_inputs(eventos):
+    """Las tuplas de UiSendInput como arreglo de INPUT para SendInput."""
+    arreglo = (Input * len(eventos))()
+    for i, (tipo, a, b) in zip(range(len(eventos)), eventos):
+        if tipo == "mover":
+            arreglo[i].type, arreglo[i].u.mi = 0, MouseInput(dx=a, dy=b, dwFlags=MOUSEEVENTF_MOVE)
+        elif tipo == "mouse":
+            arreglo[i].type, arreglo[i].u.mi = 0, MouseInput(dwFlags=a, mouseData=b)
+        else:
+            arreglo[i].type, arreglo[i].u.ki = 1, KeybdInput(wVk=a, dwFlags=b)
+    return arreglo
+
+
+def send_input(eventos):
+    arreglo = a_inputs(eventos)
+    ctypes.windll.user32.SendInput(len(arreglo), arreglo, ctypes.sizeof(Input))
+
+
+class MouseWindows(wg.Mouse):
+    """wii_gamepad.Mouse sobre SendInput."""
+
+    def __init__(self, enviar=send_input):
+        self.ui = UiSendInput(enviar)
+        self.held, self.switch_mods, self.wheel_next = {}, [], {}
+        self.velocity, self.frac, self.last_t = (0.0, 0.0), [0.0, 0.0], None
+
+
+class TecladoWindows:
+    """En vez del teclado en pantalla propio (usa X11), abre el de Windows."""
+
+    visible = auto = False
+
+    def show(self, auto=False, classic=False):
+        if auto:
+            return
+        try:
+            os.startfile("osk.exe")
+        except (OSError, AttributeError) as err:
+            print(f"No se pudo abrir el teclado en pantalla ({err})")
+
+    def hide(self):
+        pass
+
+    def start_watch(self):
+        pass
+
+    def stop_watch(self):
+        pass
+
+    def watch_fd(self):
+        return None
+
+    def read_focus(self):
+        return None
+
+    def close(self):
+        pass
+
+
+# --- Wiimote --------------------------------------------------------------------------
+
+class WiimoteWindows:
+    """El Wiimote abierto por HID, con lo que wii_gamepad espera de su dispositivo: path, fd y
+    write() para la vibración. Cada reporte de salida lleva el bit de vibración actual."""
+
+    def __init__(self, ruta, mando):
+        self.path, self.mando = ruta, mando
+        self.fd = id(self)
+        self.vibrando = 0
+        self.anteriores = set()  # botones que estaban apretados
+
+    def enviar(self, reporte):
+        datos = bytearray(reporte)
+        datos[1] = (datos[1] & 0xFE) | self.vibrando
+        return self.mando.escribir(bytes(datos))
+
+    def leds(self, numero):
+        return self.enviar((0x11, 0x10 << (numero - 1) & 0xF0))
+
+    def modo_botones(self):
+        self.enviar(wp.MODO_BOTONES)
+
+    def pedir_estado(self):
+        self.enviar(wp.PEDIR_ESTADO)
+
+    def write(self, etype, code, value):
+        """La vibración de wii_gamepad.Rumble."""
+        if etype == e.EV_FF:
+            self.vibrando = int(bool(value))
+            self.enviar((0x10, 0x00))
+
+    def eventos(self):
+        """Lee todo lo que llegó. Devuelve [("boton", código evdev, 0/1), ("pila", %), ...].
+        Si el Wiimote se desconectó, deja pasar el OSError."""
+        salida = []
+        while (reporte := self.mando.leer(0)) is not None:
+            if (nivel := wp.pila(reporte)) is not None:
+                salida.append(("pila", nivel))
+                self.modo_botones()  # tras un reporte de estado hay que repetir el modo
+            pulsados = wp.botones(reporte)
+            if pulsados is None:
+                continue
+            pulsados = {ORIGEN[n] for n in pulsados}
+            for src in sorted(self.anteriores - pulsados):
+                salida.append(("boton", wg.SOURCES[src][0], 0))
+            for src in sorted(pulsados - self.anteriores):
+                salida.append(("boton", wg.SOURCES[src][0], 1))
+            self.anteriores = pulsados
+        return salida
+
+    def cerrar(self):
+        self.mando.cerrar()
+
+
+class RumbleWindows(wg.Rumble):
+    """wii_gamepad.Rumble sin el efecto de evdev: escribe en WiimoteWindows."""
+
+    def __init__(self, dev):
+        self.dev, self.on, self.id, self.pulse_until = dev, False, 0, 0.0
+
+
+class PlayerWindows(wg.Player):
+    """Un jugador de wii_gamepad con el Wiimote leído por HID y sin accesorios."""
+
+    def __init__(self, bridge, wiimote, number, pad):
+        super().__init__(bridge, wiimote.path, wiimote, number, pad)
+        self.id = wiimote.path  # no hay sysfs para leer la MAC
+
+    def start(self):
+        self.rumble = RumbleWindows(self.wiimote)
+        self.load_profile()  # los LEDs ya los encendió BridgeWindows.scan al probar si responde
+        self.wiimote.modo_botones()
+        self.wiimote.pedir_estado()
+        print(f"[{self.label}] Wiimote conectado -> mando virtual {self.number}")
+        if self.bridge.rumble_on:
+            self.rumble.pulse(0.3)
+        self.bridge.notify("connect", f"{self.label} conectado", f"Mando virtual {self.number}", player=self)
+
+    def speak(self, event):
+        return False
+
+    def attach_extras(self, first=False):
+        pass
+
+    def scan(self):
+        pass
+
+    def leer(self):
+        """Atiende lo que mandó el Wiimote. Si se desconectó, deja pasar el OSError."""
+        for tipo, *datos in self.wiimote.eventos():
+            if tipo == "pila":
+                self.battery_reads.append(datos[0])
+            else:
+                self.last_input = time.monotonic()
+                self.handle_button(*datos)
+        self.pad.syn()
+
+    def tick(self, now):
+        if now - self.last_battery > wg.BATTERY_CHECK:
+            self.last_battery = now
+            self.wiimote.pedir_estado()
+        return super().tick(now)
+
+    def close(self, gone, wait=False):
+        self.pad.reset()
+        self.pad.syn()
+        if not gone and self.wiimote.vibrando:
+            self.wiimote.write(e.EV_FF, 0, 0)
+        self.rumble = None
+        self.wiimote.cerrar()
+        if gone:
+            print(f"[{self.label}] Wiimote desconectado")
+            self.bridge.notify("disconnect", f"{self.label} desconectado",
+                               "Pulsa cualquier botón para volver a conectarlo.", wait=wait)
+
+
+# --- puente ---------------------------------------------------------------------------
+
+class BridgeWindows(wg.Bridge):
+    """wii_gamepad.Bridge que busca Wiimotes por HID y espera con WaitForMultipleObjects.
+
+    abrir(ruta) da un MandoHid o None; rutas() da las rutas HID presentes; esperar(objetos, s)
+    espera a que llegue algo. Se pasan aparte para poder probarlo sin Windows."""
+
+    def __init__(self, pad, mouse, config_path, rutas, abrir, esperar, crear_pad=PadWindows):
+        self.rutas, self.abrir, self.esperar, self.crear_pad = rutas, abrir, esperar, crear_pad
+        self.dormidos = {}  # ruta -> cuándo volver a probarla
+        super().__init__(pad, mouse, config_path)
+        self.kb = TecladoWindows()
+
+    def reload(self):
+        super().reload()
+        self.idle_timeout = 0  # apagar el Wiimote desde Windows aún no está hecho
+
+    def check_learning(self):
+        pass  # el asistente es de la ventana, que aún no existe en Windows
+
+    def write_state(self):
+        self.state_dirty = False  # lo lee la ventana, que aún no existe en Windows
+
+    def notify(self, event, summary=None, body="", urgency="normal", wait=False, player=None):
+        pass  # los avisos ya salen en la consola
+
+    def pad_for(self, number):
+        if number not in self.pads:
+            try:
+                self.pads[number] = self.crear_pad(number)
+            except Exception as err:
+                print(f"No se pudo crear el mando virtual {number} ({err})")
+                return None
+        return self.pads[number]
+
+    def scan(self):
+        now = time.monotonic()
+        presentes = list(self.rutas())
+        for ruta, p in list(self.players.items()):
+            if ruta not in presentes:
+                self.remove(p, gone=True)
+        for ruta in presentes:
+            if ruta in self.players or self.dormidos.get(ruta, 0) > now:
+                continue
+            mando = self.abrir(ruta)
+            if mando is None:  # no es un Wiimote
+                self.dormidos[ruta] = math.inf
+                continue
+            wiimote = WiimoteWindows(ruta, mando)
+            number = self.free_number(ruta)
+            if number is None:
+                if not self.full_warned:
+                    self.full_warned = True
+                    print(f"Ya hay {wg.MAX_PLAYERS} Wiimotes conectados; los demás se ignoran")
+                wiimote.cerrar()
+                continue
+            # Windows deja el Wiimote emparejado en la lista aunque esté apagado: si no
+            # acepta los LEDs, no está conectado.
+            if not wiimote.leds(number):
+                wiimote.cerrar()
+                self.dormidos[ruta] = now + REINTENTO
+                continue
+            pad = self.pad_for(number)
+            if pad is None:
+                wiimote.cerrar()
+                continue
+            p = PlayerWindows(self, wiimote, number, pad)
+            try:
+                p.start()
+            except OSError as err:
+                print(f"No se pudo usar el Wiimote ({err})")
+                wiimote.cerrar()
+                continue
+            self.players[ruta] = p
+            self.last_number[p.id] = number
+            self.state_dirty = True
+
+    def remove(self, player, gone):
+        super().remove(player, gone)
+        self.dormidos[player.group] = time.monotonic() + REINTENTO
+
+    def run(self, once=False, hasta=None):
+        """Atiende a los Wiimotes hasta Ctrl+C (o hasta el instante hasta, para las pruebas)."""
+        last_scan = -math.inf
+        while hasta is None or time.monotonic() < hasta:
+            now = time.monotonic()
+            if now - last_scan >= 1:
+                last_scan = now
+                if self.config_changed():
+                    self.reload()
+                self.scan()
+            for p in list(self.players.values()):
+                try:
+                    p.leer()
+                except OSError:
+                    self.remove(p, gone=True)
+            now = time.monotonic()
+            timeout = last_scan + 1 - now
+            for p in list(self.players.values()):
+                timeout = min(timeout, p.tick(now))
+            if owner := self.mouse_owner:
+                self.mouse.velocity = owner.mouse_velocity(now)
+                timeout = min(timeout, self.mouse.tick(now))
+            self.esperar([p.wiimote.mando for p in self.players.values()], max(0.0, timeout))
+
+
+def esperar_windows(kernel32):
+    def esperar(mandos, segundos):
+        eventos = [m.lectura.hEvent for m in mandos if m.pendiente]
+        if not eventos:
+            time.sleep(segundos)
+            return
+        arreglo = (ctypes.c_void_p * len(eventos))(*eventos)
+        kernel32.WaitForMultipleObjects(len(eventos), arreglo, False, int(segundos * 1000))
+    return esperar
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Wii Gamepad en Windows: Wiimote -> mando de Xbox 360")
+    parser.add_argument("--config", type=wg.Path, default=wg.CONFIG, help=f"archivo de configuración (def. {wg.CONFIG})")
+    parser.add_argument("--perfil", help="perfil que usan los Wiimotes")
+    parser.add_argument("--perfiles", action="store_true", help="listar los perfiles y salir")
+    args = parser.parse_args()
+
+    cfg = wg.load_config(args.config)
+    if args.perfiles:
+        for nombre in cfg["profiles"]:
+            print(("* " if nombre == cfg["active"] else "  ") + nombre)
+        return
+    if args.perfil:
+        if args.perfil not in cfg["profiles"]:
+            parser.exit(1, f"Perfil desconocido. Disponibles: {', '.join(cfg['profiles'])}\n")
+        cfg["active"] = args.perfil
+        wg.save_config(cfg, args.config)
+    if sys.platform != "win32":
+        parser.exit(1, "Esto solo funciona en Windows.\n")
+
+    try:
+        import vgamepad  # noqa: F401
+    except ImportError:
+        parser.exit(1, "Falta vgamepad. Instálalo con:  python -m pip install vgamepad\n")
+    try:
+        pad = PadWindows(1)
+    except Exception as err:
+        parser.exit(1, f"No se pudo crear el mando virtual ({err}).\n"
+                       "Instala ViGEmBus: https://github.com/nefarius/ViGEmBus/releases y reinicia.\n")
+    hid, setupapi, kernel32 = wp.cargar_hid()
+    bridge = BridgeWindows(pad, MouseWindows(), args.config,
+                           rutas=lambda: wp.rutas_hid(hid, setupapi),
+                           abrir=lambda ruta: wp.abrir_wiimote(hid, kernel32, ruta),
+                           esperar=esperar_windows(kernel32))
+    combo = wg.MOUSE_COMBOS.get(cfg["mouse_combo"], wg.MOUSE_COMBOS["none"])[1]
+    print(f"Configuración: {args.config}")
+    print(f"Modo mouse: {combo}")
+    print("Esperando el Wiimote (pulsa cualquier botón)... Ctrl+C para salir")
+    try:
+        bridge.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bridge.close()
+
+
+if __name__ == "__main__":
+    main()

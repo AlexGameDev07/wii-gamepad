@@ -12,7 +12,6 @@ recarga solo al guardarlo. Para editarlo con ventana: wii-gamepad-config
 import argparse
 import copy
 import ctypes
-import fcntl
 import json
 import math
 import os
@@ -23,8 +22,13 @@ import threading
 import time
 from pathlib import Path
 
-import evdev
-from evdev import UInput, AbsInfo, ecodes as e, ff
+try:
+    import fcntl
+    import evdev
+    from evdev import UInput, AbsInfo, ecodes as e, ff
+except ImportError:  # Windows: wii_windows.py pone el mando, el mouse y la lectura del Wiimote
+    fcntl = evdev = UInput = ff = None
+    from wii_ecodes import AbsInfo, e
 
 import wii_keyboard
 import wii_speaker
@@ -36,9 +40,12 @@ MOTIONPLUS = "Nintendo Wii Remote Motion Plus"
 CLASSIC = "Nintendo Wii Remote Classic Controller"  # el driver llama igual al Classic y al Classic Pro
 PAD_NAME = "Microsoft X-Box 360 pad"
 MOUSE_NAME = "Wii Gamepad Mouse"
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "wii-gamepad" / "config.json"
+WINDOWS = os.name == "nt"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or (WINDOWS and os.environ.get("APPDATA"))
+              or Path.home() / ".config") / "wii-gamepad" / "config.json"
 # Qué Wiimotes hay y qué mando virtual maneja cada uno; lo escribe el puente y lo lee la ventana.
-STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "wii-gamepad" / "state.json"
+STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or (os.environ.get("TEMP", "") if WINDOWS
+             else f"/run/user/{os.getuid()}")) / "wii-gamepad" / "state.json"
 MAX_PLAYERS = 4  # los LEDs del Wiimote
 # Asistente de la ventana: mientras exista LEARN (con el pid de la ventana), el puente no manda
 # los botones al juego y anota en LEARN_LOG cada botón apretado o stick movido.
@@ -357,7 +364,7 @@ def default_config():
 
 def load_config(path=CONFIG):
     try:
-        cfg = json.loads(path.read_text())
+        cfg = json.loads(path.read_text(encoding="utf-8"))
         if not cfg.get("profiles"):
             raise ValueError
     except FileNotFoundError:
@@ -401,7 +408,7 @@ def load_config(path=CONFIG):
 def save_config(cfg, path=CONFIG):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
 
 
@@ -571,10 +578,11 @@ def _iowr(nr, size, write_only=False):
     return ((1 if write_only else 3) << 30) | (size << 16) | (ord("U") << 8) | nr
 
 
-UI_BEGIN_FF_UPLOAD = _iowr(200, ctypes.sizeof(ff.UInputUpload))
-UI_END_FF_UPLOAD = _iowr(201, ctypes.sizeof(ff.UInputUpload), write_only=True)
-UI_BEGIN_FF_ERASE = _iowr(202, ctypes.sizeof(ff.UInputErase))
-UI_END_FF_ERASE = _iowr(203, ctypes.sizeof(ff.UInputErase), write_only=True)
+if ff is not None:
+    UI_BEGIN_FF_UPLOAD = _iowr(200, ctypes.sizeof(ff.UInputUpload))
+    UI_END_FF_UPLOAD = _iowr(201, ctypes.sizeof(ff.UInputUpload), write_only=True)
+    UI_BEGIN_FF_ERASE = _iowr(202, ctypes.sizeof(ff.UInputErase))
+    UI_END_FF_ERASE = _iowr(203, ctypes.sizeof(ff.UInputErase), write_only=True)
 
 
 class Rumble:

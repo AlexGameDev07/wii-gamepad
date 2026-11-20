@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 AlexDev07
+"""Prueba el puente de Windows (wii_windows.py) con un Wiimote, un vgamepad y un SendInput
+falsos, sin Windows. No demuestra que ViGEmBus ni SendInput se comporten igual de verdad.
+
+    python3 tests/test_windows_bridge.py
+"""
+import contextlib
+import ctypes
+import io
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import wii_gamepad as wg  # noqa: E402
+import wii_windows as ww  # noqa: E402
+import wii_windows_pair as wp  # noqa: E402
+
+RUTA = r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002057e_pid&0306#9&1&0000"
+NOMBRES_XUSB = ["A", "B", "X", "Y", "LEFT_SHOULDER", "RIGHT_SHOULDER", "BACK", "START", "GUIDE",
+                "LEFT_THUMB", "RIGHT_THUMB", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"]
+
+
+class GamepadFalso:
+    def __init__(self):
+        self.botones, self.estado, self.updates, self.vibrar = set(), {}, 0, None
+
+    def press_button(self, button):
+        self.botones.add(button)
+
+    def release_button(self, button):
+        self.botones.discard(button)
+
+    def left_trigger(self, value):
+        self.estado["lt"] = value
+
+    def right_trigger(self, value):
+        self.estado["rt"] = value
+
+    def left_joystick(self, x_value, y_value):
+        self.estado["l"] = (x_value, y_value)
+
+    def right_joystick(self, x_value, y_value):
+        self.estado["r"] = (x_value, y_value)
+
+    def update(self):
+        self.updates += 1
+
+    def register_notification(self, callback_function):
+        self.vibrar = callback_function
+
+
+VGAMEPAD = types.SimpleNamespace(
+    VX360Gamepad=GamepadFalso,
+    XUSB_BUTTON=types.SimpleNamespace(**{"XUSB_GAMEPAD_" + n: n for n in NOMBRES_XUSB}))
+
+
+class MandoFalso:
+    """Se comporta como wii_windows_pair.MandoHid."""
+
+    def __init__(self, acepta=True):
+        self.acepta, self.escritos, self.reportes = acepta, [], []
+        self.cerrado = self.desconectado = False
+        self.pendiente = False
+
+    def escribir(self, reporte):
+        self.escritos.append(bytes(reporte))
+        return "WriteFile" if self.acepta else None
+
+    def leer(self, _ms):
+        if self.desconectado:
+            raise OSError(1167, "desconectado")
+        return self.reportes.pop(0) if self.reportes else None
+
+    def cerrar(self):
+        self.cerrado = True
+
+
+def botones(byte0=0, byte1=0):
+    return bytes((0x30, byte0, byte1))
+
+
+SOLTAR = botones()
+A = botones(0, 0x08)
+DERECHA = botones(0x02, 0)
+MAS_MENOS = botones(0x10, 0x10)
+
+
+class Puente(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config = Path(self.tmp.name) / "config.json"
+        self.enviados = []
+        self.mandos = {RUTA: MandoFalso()}
+        self.rutas = [RUTA]
+        crear = lambda n: ww.PadWindows(n, vgamepad=VGAMEPAD)  # noqa: E731
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge = ww.BridgeWindows(crear(1), ww.MouseWindows(self.enviados.extend), self.config,
+                                           rutas=lambda: list(self.rutas), abrir=self.mandos.get,
+                                           esperar=lambda _m, _s: None, crear_pad=crear)
+
+    def tearDown(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.close()
+        self.tmp.cleanup()
+
+    @property
+    def mando(self):
+        return self.mandos[RUTA]
+
+    @property
+    def gamepad(self):
+        return self.bridge.pads[1].gamepad
+
+    def conectar(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.scan()
+        return self.bridge.players.get(RUTA)
+
+    def pulsar(self, *reportes):
+        self.mando.reportes.extend(reportes)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.players[RUTA].leer()
+
+    def perfil(self, nombre):
+        cfg = wg.load_config(self.config)
+        cfg["active"] = nombre
+        wg.save_config(cfg, self.config)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.reload()
+
+    def test_conecta_enciende_su_led_y_pide_botones_y_estado(self):
+        self.assertIsNotNone(self.conectar())
+        self.assertEqual(self.mando.escritos[:3], [bytes((0x11, 0x10)), wp.MODO_BOTONES, wp.PEDIR_ESTADO])
+
+    def test_dos_wiimotes_llevan_led_y_mando_distintos(self):
+        otra = RUTA.replace("9&1", "9&2")
+        self.mandos[otra] = MandoFalso()
+        self.rutas.append(otra)
+        self.conectar()
+        self.assertEqual(self.mandos[otra].escritos[0], bytes((0x11, 0x20)))
+        self.assertEqual(self.bridge.players[otra].number, 2)
+        self.assertIsNot(self.bridge.players[otra].pad, self.bridge.players[RUTA].pad)
+
+    def test_perfil_recomendado(self):
+        self.conectar()
+        self.pulsar(A)
+        self.assertEqual(self.gamepad.botones, {"A"})
+        self.pulsar(DERECHA)  # Recomendado: cruceta → = B
+        self.assertEqual(self.gamepad.botones, {"B"})
+        self.pulsar(SOLTAR)
+        self.assertEqual(self.gamepad.botones, set())
+
+    def test_b_es_el_gatillo_derecho(self):
+        self.conectar()
+        self.pulsar(botones(0, 0x04))
+        self.assertEqual(self.gamepad.estado["rt"], 255)
+        self.pulsar(SOLTAR)
+        self.assertEqual(self.gamepad.estado["rt"], 0)
+
+    def test_cruceta_de_xbox(self):
+        self.perfil(wg.STEAM_INPUT)
+        self.conectar()
+        self.pulsar(botones(0x08 | 0x02, 0))  # arriba y derecha
+        self.assertEqual(self.gamepad.botones, {"DPAD_UP", "DPAD_RIGHT"})
+        self.pulsar(SOLTAR)
+        self.assertEqual(self.gamepad.botones, set())
+
+    def test_stick_de_lado_con_y_al_reves(self):
+        self.perfil("Wiimote de lado (sin Nunchuk)")
+        self.conectar()
+        self.pulsar(botones(0x08, 0))  # arriba del Wiimote = stick a la izquierda
+        self.assertEqual(self.gamepad.estado["l"], (-32767, 0))
+        self.pulsar(botones(0x01, 0))  # izquierda = stick abajo; XInput lo quiere negativo
+        self.assertEqual(self.gamepad.estado["l"], (0, -32767))
+
+    def test_modo_mouse_clic_y_puntero(self):
+        self.conectar()
+        self.pulsar(MAS_MENOS, SOLTAR)
+        self.assertIsNotNone(self.bridge.mouse_owner)
+        self.assertEqual(self.gamepad.botones, set())  # + y − no llegan al juego
+        self.pulsar(A)
+        self.assertIn(("mouse", 0x0002, 0), self.enviados)
+        self.pulsar(SOLTAR)
+        self.assertIn(("mouse", 0x0004, 0), self.enviados)
+        self.enviados.clear()
+        self.pulsar(DERECHA)
+        p = self.bridge.players[RUTA]
+        for _ in range(3):
+            self.bridge.mouse.velocity = p.mouse_velocity(time.monotonic())
+            self.bridge.mouse.tick(time.monotonic())
+            time.sleep(0.02)
+        movs = [ev for ev in self.enviados if ev[0] == "mover"]
+        self.assertTrue(movs and all(dx > 0 and dy == 0 for _, dx, dy in movs))
+        self.pulsar(SOLTAR, MAS_MENOS, SOLTAR)
+        self.assertIsNone(self.bridge.mouse_owner)
+
+    def test_combinacion_del_modo_mouse_con_teclas(self):
+        self.conectar()
+        self.pulsar(MAS_MENOS, SOLTAR)
+        self.enviados.clear()
+        self.pulsar(botones(0, 0x02))  # 1 = Esc
+        self.assertEqual(self.enviados, [("tecla", 0x1B, 0)])
+        self.pulsar(SOLTAR)
+        self.assertEqual(self.enviados[-1], ("tecla", 0x1B, ww.KEYEVENTF_KEYUP))
+
+    def test_dormido_no_se_conecta_y_se_reintenta(self):
+        self.mando.acepta = False
+        self.assertIsNone(self.conectar())
+        self.assertTrue(self.mando.cerrado)
+        self.mandos[RUTA] = MandoFalso()
+        self.assertIsNone(self.conectar())  # aún no toca reintentar
+        self.bridge.dormidos[RUTA] = 0
+        self.assertIsNotNone(self.conectar())
+
+    def test_desconectado_se_quita(self):
+        self.conectar()
+        self.pulsar(A)
+        self.mando.desconectado = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.run(hasta=time.monotonic() + 0.05)
+        self.assertEqual(self.bridge.players, {})
+        self.assertEqual(self.gamepad.botones, set())  # el juego no se queda con A apretado
+
+    def test_pila(self):
+        p = self.conectar()
+        antes = len(self.mando.escritos)
+        self.pulsar(bytes((0x20, 0, 0, 0, 0, 0, 0x64)))
+        self.assertEqual(self.mando.escritos[antes:], [wp.MODO_BOTONES])  # tras el estado se repite el modo
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.tick(time.monotonic())
+        self.assertEqual(p.battery_level, 50)
+
+    def test_vibracion_del_juego(self):
+        p = self.conectar()
+        self.gamepad.vibrar(None, None, 255, 0, 0, None)
+        p.rumble.pulse_until = 0
+        p.tick(time.monotonic())
+        self.assertEqual(self.mando.escritos[-1], bytes((0x10, 0x01)))
+        self.pulsar(A)
+        self.gamepad.vibrar(None, None, 0, 0, 0, None)
+        p.tick(time.monotonic())
+        self.assertEqual(self.mando.escritos[-1], bytes((0x10, 0x00)))
+
+    def test_los_leds_conservan_la_vibracion(self):
+        p = self.conectar()
+        p.wiimote.vibrando = 1
+        p.wiimote.leds(2)
+        self.assertEqual(self.mando.escritos[-1], bytes((0x11, 0x21)))
+
+
+class SinEvdev(unittest.TestCase):
+    def test_se_importa_sin_evdev_ni_fcntl(self):
+        codigo = ("import sys; sys.modules['evdev'] = sys.modules['fcntl'] = None; sys.path.insert(0, '.'); "
+                  "import wii_windows, wii_gamepad; assert wii_gamepad.UInput is None; print('ok')")
+        r = subprocess.run([sys.executable, "-c", codigo], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "ok", r.stderr)
+
+    def test_los_codigos_coinciden_con_evdev(self):
+        import wii_ecodes
+        from evdev import ecodes
+        for nombre, valor in vars(wii_ecodes.e).items():
+            if nombre.isupper():
+                self.assertEqual(valor, getattr(ecodes, nombre), nombre)
+
+
+class SendInput(unittest.TestCase):
+    @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "tamaños de 64 bits")
+    def test_input_mide_lo_mismo_que_en_windows(self):
+        self.assertEqual(ctypes.sizeof(ww.Input), 40)
+        self.assertEqual(ctypes.sizeof(ww.MouseInput), 32)
+        self.assertEqual(ctypes.sizeof(ww.KeybdInput), 24)
+
+    def test_a_inputs(self):
+        arreglo = ww.a_inputs([("mover", 3, -2), ("mouse", ww.MOUSEEVENTF_WHEEL, 120), ("tecla", 0x41, 2)])
+        self.assertEqual((arreglo[0].type, arreglo[0].u.mi.dx, arreglo[0].u.mi.dy), (0, 3, -2))
+        self.assertEqual((arreglo[1].u.mi.dwFlags, arreglo[1].u.mi.mouseData), (0x0800, 120))
+        self.assertEqual((arreglo[2].type, arreglo[2].u.ki.wVk, arreglo[2].u.ki.dwFlags), (1, 0x41, 2))
+
+    def test_todas_las_teclas_de_las_acciones_tienen_tecla_de_windows(self):
+        codigos = {c for teclas, _ in wg.MOUSE_ACTIONS.values() for c in teclas}
+        self.assertEqual(codigos - set(ww.VK) - set(ww.CLICS), set())
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)

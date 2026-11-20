@@ -18,7 +18,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from evdev import ecodes as e
+try:
+    from evdev import ecodes as e
+except ImportError:  # Windows
+    from wii_ecodes import e
 
 BG, KEY_BG, FG, MUTED, ACCENT, ON = "#1e1f26", "#3a3d4a", "#e8e8ee", "#6c6f80", "#3fa7ff", "#2e6da4"
 
