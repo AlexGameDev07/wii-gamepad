@@ -18,6 +18,7 @@ from evdev import ecodes as e, ff
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wii_gamepad as wg  # noqa: E402
+import wii_news as wn  # noqa: E402
 
 BG, PANEL, FG, MUTED, ACCENT, OFF = "#1e1f26", "#2a2c36", "#e8e8ee", "#9a9cab", "#3fa7ff", "#3a3d4a"
 XBOX_COLORS = {"A": "#4caf50", "B": "#f44336", "X": "#2196f3", "Y": "#ffc107"}
@@ -131,13 +132,18 @@ class App(tk.Tk):
             pass
         self.configure(bg=BG)
         self.minsize(760, 540)
+        new_install = not wg.CONFIG.exists()
         self.cfg = wg.load_config()
+        if new_install:
+            wn.mark_seen(self.cfg)
         self.loading = False
         self.bridge = None
         self.style()
         self.build()
         self.load_profile()
         self.after(1000, self.refresh_bridge)
+        if wn.pending_release(self.cfg) or wn.unread_notices(self.cfg):
+            self.after(300, self.open_news)
 
     def style(self):
         s = ttk.Style(self)
@@ -271,9 +277,12 @@ class App(tk.Tk):
         self.bridge_btn = ttk.Button(bottom, text="Iniciar puente", command=self.toggle_bridge)
         self.bridge_btn.pack(side="right", padx=2)
         ttk.Button(bottom, text="Restaurar perfil", command=self.reset_profile).pack(side="right", padx=2)
+        ttk.Button(bottom, text="Novedades…", command=self.open_news).pack(side="right", padx=2)
+        ttk.Button(bottom, text="Experimental…", command=self.open_experimental).pack(side="right", padx=2)
         ttk.Button(bottom, text="Avisos…", command=self.open_sounds).pack(side="right", padx=2)
         ttk.Button(bottom, text="Modo mouse…", command=self.open_mouse).pack(side="right", padx=2)
         ttk.Button(bottom, text="Wiimotes…", command=self.open_wiimotes).pack(side="right", padx=2)
+        ttk.Button(bottom, text="Classic…", command=self.open_classic).pack(side="right", padx=2)
 
     # --- perfiles ---------------------------------------------------------------
     def profile(self):
@@ -389,6 +398,84 @@ class App(tk.Tk):
 
         ttk.Button(f, text="Abrir carpeta", command=open_dir).grid(row=r + 1, column=0, sticky="w", pady=(6, 0))
 
+    def open_news(self):
+        if getattr(self, "news_win", None) and self.news_win.winfo_exists():
+            self.news_win.lift()
+            return
+        win = self.news_win = tk.Toplevel(self)
+        win.title("Novedades")
+        win.configure(bg=BG)
+        release = wn.RELEASES[0]
+        panel = self.panel(win, release["title"])
+        panel.pack(fill="both", expand=True, padx=12, pady=12)
+        f = ttk.Frame(panel, style="Panel.TFrame")  # panel usa grid; aquí todo va en columna
+        f.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        for _icon, title, body in release["pages"]:
+            ttk.Label(f, text=title, style="Head.TLabel").pack(anchor="w", pady=(8, 0))
+            ttk.Label(f, text=body, wraplength=420, justify="left").pack(anchor="w")
+        for notice in wn.unread_notices(self.cfg):
+            ttk.Separator(f).pack(fill="x", pady=10)
+            ttk.Label(f, text=notice["title"], style="Head.TLabel").pack(anchor="w")
+            ttk.Label(f, text=notice["body"], wraplength=420, justify="left").pack(anchor="w")
+
+            def go(n=notice):
+                self.read_notice(n)
+                win.destroy()
+                if n["target"] == "preferences:experimental":
+                    self.open_experimental()
+
+            ttk.Button(f, text=notice["action"], command=go).pack(anchor="e", pady=(4, 0))
+        wn.mark_seen(self.cfg)
+        self.save()
+
+    def read_notice(self, notice):
+        wn.mark_read(self.cfg, notice["id"])
+        self.save()
+
+    def open_experimental(self):
+        if getattr(self, "experimental_win", None) and self.experimental_win.winfo_exists():
+            self.experimental_win.lift()
+            return
+        win = self.experimental_win = tk.Toplevel(self)
+        win.title("Experimental")
+        win.configure(bg=BG)
+        panel = self.panel(win, "Bocina del Wiimote")
+        panel.pack(fill="both", expand=True, padx=12, pady=12)
+        f = ttk.Frame(panel, style="Panel.TFrame")
+        f.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        ttk.Label(f, wraplength=380, justify="left",
+                  text="Los avisos suenan en el Wiimote además de en la PC. Se oye áspero, gasta más pilas y puede "
+                       "cortar la vibración mientras suena.").pack(anchor="w")
+        on = tk.BooleanVar(value=self.cfg["speaker"])
+        volume = tk.IntVar(value=self.cfg["speaker_volume"])
+        by_label = {v: k for k, v in wg.SPEAKER_SOUNDS.items()}
+        sounds = tk.StringVar(value=wg.SPEAKER_SOUNDS[self.cfg["speaker_sounds"]])
+
+        def changed(*_):
+            self.cfg["speaker"], self.cfg["speaker_volume"] = on.get(), volume.get()
+            self.cfg["speaker_sounds"] = by_label[sounds.get()]
+            self.save()
+
+        def test():
+            state = wg.read_state()
+            path = state["players"][0].get("hidraw") if state and state["players"] else None
+            if not path:
+                self.status.configure(text="El Wiimote no está conectado")
+            elif wg.wii_speaker.sonar(path, "prueba", volume.get(), wg.wii_speaker.sonido_de(self.cfg, "connect")):
+                self.status.configure(text="Sonando...")
+            else:
+                self.status.configure(text="Sin permiso sobre la bocina: vuelve a ejecutar install.sh")
+
+        ttk.Checkbutton(f, text="Usar la bocina", variable=on, command=changed).pack(anchor="w", pady=(8, 0))
+        ttk.Label(f, text="Sonidos").pack(anchor="w", pady=(8, 0))
+        chooser = ttk.Combobox(f, textvariable=sounds, state="readonly", values=list(by_label))
+        chooser.pack(fill="x")
+        chooser.bind("<<ComboboxSelected>>", changed)
+        ttk.Label(f, text="Volumen (%)").pack(anchor="w", pady=(8, 0))
+        tk.Scale(f, from_=10, to=100, orient="horizontal", variable=volume, bg=PANEL, fg=FG, highlightthickness=0,
+                 command=changed).pack(fill="x")
+        ttk.Button(f, text="Probar", command=test).pack(anchor="e", pady=(8, 0))
+
     def open_wiimotes(self):
         """Perfil de cada Wiimote (la ventana con GTK4 muestra mucho más)."""
         if getattr(self, "wiimotes_win", None) and self.wiimotes_win.winfo_exists():
@@ -422,6 +509,36 @@ class App(tk.Tk):
 
             variables[wid] = self.combo(f, r, label, options, changed)
             variables[wid].set(options.get(devices.get(wid, {}).get("profile", ""), options[""]))
+
+    def open_classic(self):
+        """Botones y sticks del Classic Controller / Classic Pro en el perfil actual."""
+        if getattr(self, "classic_win", None) and self.classic_win.winfo_exists():
+            self.classic_win.lift()
+            return
+        win = self.classic_win = tk.Toplevel(self)
+        win.title("Classic Controller")
+        win.configure(bg=BG)
+        name = self.cfg["active"]
+        p = self.cfg["profiles"][name]
+        f = self.panel(win, f"Classic / Classic Pro — perfil «{name}»")
+        f.pack(fill="both", expand=True, padx=12, pady=12)
+
+        def row(r, label, options, get, put):
+            def changed():
+                put({v: k for k, v in options.items()}[var.get()])
+                self.save()
+            var = self.combo(f, r, label, options, changed)
+            var.set(options.get(get(), options["none"]))
+
+        r = 1
+        for src in wg.CLASSIC_SOURCES:
+            row(r, wg.source_label(src), wg.TARGETS, lambda src=src: p["buttons"].get(src, "none"),
+                lambda v, src=src: p["buttons"].__setitem__(src, v))
+            r += 1
+        for key, label in (("classic_lstick", "Stick izquierdo"), ("classic_rstick", "Stick derecho")):
+            row(r, label, wg.STICK_TARGETS, lambda key=key: p.get(key, "none"),
+                lambda v, key=key: p.__setitem__(key, v))
+            r += 1
 
     def open_mouse(self):
         if getattr(self, "mouse_win", None) and self.mouse_win.winfo_exists():
@@ -482,9 +599,51 @@ class App(tk.Tk):
         button_vars = {src: self.combo(right, i, wg.SOURCES[src][1], actions, changed)
                        for i, src in enumerate(wg.WIIMOTE_SOURCES + wg.NUNCHUK_SOURCES, start=1)}
 
+        chords = self.panel(win, "Combinaciones")
+        chords.grid(row=0, column=2, sticky="nsew", padx=(0, 12), pady=12)
+        chord_list = tk.Listbox(chords, width=46, height=11)
+        chord_list.grid(row=1, column=0, columnspan=4, sticky="ew")
+        chord_checks = {s: tk.BooleanVar() for s in wg.NUNCHUK_SOURCES + wg.WIIMOTE_SOURCES}
+        for i, (src, var) in enumerate(chord_checks.items()):
+            ttk.Checkbutton(chords, text=wg.SOURCES[src][1], variable=var, style="Panel.TCheckbutton").grid(
+                row=2 + i // 4, column=i % 4, sticky="w")
+        chord_action = tk.StringVar()
+        chord_options = [label for k, (_, label) in wg.MOUSE_ACTIONS.items() if k != "none"]
+        ttk.Combobox(chords, textvariable=chord_action, values=chord_options, state="readonly").grid(
+            row=6, column=0, columnspan=4, sticky="ew", pady=4)
+        chord_action.set(chord_options[0])
+
+        def show_chords():
+            chord_list.delete(0, "end")
+            for item in m["combos"]:
+                label = wg.MOUSE_ACTIONS.get(item["action"], ((), item["action"]))[1]
+                chord_list.insert("end", f"{wg.combo_label(item['buttons'])}: {label}")
+
+        def add_chord():
+            buttons = [s for s, var in chord_checks.items() if var.get()]
+            if problem := wg.combo_problem(self.cfg, buttons):
+                messagebox.showerror("Combinaciones", problem, parent=win)
+                return
+            m["combos"].append({"buttons": buttons, "action": key(actions, chord_action)})
+            self.save()
+            show_chords()
+
+        def remove_chord():
+            for i in reversed(chord_list.curselection()):
+                del m["combos"][i]
+            self.save()
+            show_chords()
+
+        ttk.Button(chords, text="Añadir", command=add_chord).grid(row=7, column=0, columnspan=2, sticky="ew")
+        ttk.Button(chords, text="Quitar", command=remove_chord).grid(row=7, column=2, columnspan=2, sticky="ew")
+        ttk.Label(chords, text="De 2 a 4 botones. Si C o Z están en una combinación, su función normal actúa "
+                  "al soltarlos.", style="Muted.TLabel", wraplength=330).grid(
+            row=8, column=0, columnspan=4, sticky="w", pady=(8, 0))
+
         def load():
             nonlocal loading
             loading = True
+            show_chords()
             combo_var.set(combos.get(self.cfg["mouse_combo"], combos["none"]))
             move_var.set(wg.MOUSE_MOVES.get(m["move"], wg.MOUSE_MOVES["stick"]))
             speed.set(m["speed"])

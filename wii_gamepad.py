@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AlexDev07
-"""Wiimote + Nunchuk -> mando virtual Xbox 360 (uinput).
+"""Wiimote + Nunchuk o Classic Controller (Pro) -> mando virtual Xbox 360 (uinput).
 
 Usa el driver del kernel (hid_wiimote) y expone un único mando XInput que
 reconocen Steam/Proton, Rocket League, Roblox (Sober) y casi cualquier juego.
@@ -27,17 +27,23 @@ import evdev
 from evdev import UInput, AbsInfo, ecodes as e, ff
 
 import wii_keyboard
+import wii_speaker
 
 WIIMOTE = "Nintendo Wii Remote"
 NUNCHUK = "Nintendo Wii Remote Nunchuk"
 ACCEL = "Nintendo Wii Remote Accelerometer"
 MOTIONPLUS = "Nintendo Wii Remote Motion Plus"
+CLASSIC = "Nintendo Wii Remote Classic Controller"  # el driver llama igual al Classic y al Classic Pro
 PAD_NAME = "Microsoft X-Box 360 pad"
 MOUSE_NAME = "Wii Gamepad Mouse"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "wii-gamepad" / "config.json"
 # Qué Wiimotes hay y qué mando virtual maneja cada uno; lo escribe el puente y lo lee la ventana.
 STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "wii-gamepad" / "state.json"
 MAX_PLAYERS = 4  # los LEDs del Wiimote
+# Asistente de la ventana: mientras exista LEARN (con el pid de la ventana), el puente no manda
+# los botones al juego y anota en LEARN_LOG cada botón apretado o stick movido.
+LEARN = STATE.parent / "learn.json"
+LEARN_LOG = STATE.parent / "learned.jsonl"
 
 # Botones de origen: id -> (código evdev, etiqueta)
 SOURCES = {
@@ -51,6 +57,62 @@ SOURCES = {
 SOURCE_OF = {code: s for s, (code, _) in SOURCES.items()}
 WIIMOTE_SOURCES = ["A", "B", "1", "2", "+", "-", "Home", "Up", "Down", "Left", "Right"]
 NUNCHUK_SOURCES = ["C", "Z"]
+# Classic Controller / Classic Pro. El driver usa los mismos códigos que el Wiimote (BTN_A,
+# KEY_UP...), así que sus botones llevan otro id y se buscan aparte según el nodo que los manda.
+CLASSIC_BUTTONS = {
+    "cA": (e.BTN_A, "a"), "cB": (e.BTN_B, "b"), "cX": (e.BTN_X, "x"), "cY": (e.BTN_Y, "y"),
+    "cL": (e.BTN_TL, "L"), "cR": (e.BTN_TR, "R"), "cZL": (e.BTN_TL2, "ZL"), "cZR": (e.BTN_TR2, "ZR"),
+    "c+": (e.KEY_NEXT, "+"), "c-": (e.KEY_PREVIOUS, "−"), "cHome": (e.BTN_MODE, "Home"),
+    "cUp": (e.KEY_UP, "Cruceta ↑"), "cDown": (e.KEY_DOWN, "Cruceta ↓"),
+    "cLeft": (e.KEY_LEFT, "Cruceta ←"), "cRight": (e.KEY_RIGHT, "Cruceta →"),
+}
+CLASSIC_OF = {code: s for s, (code, _) in CLASSIC_BUTTONS.items()}
+CLASSIC_SOURCES = list(CLASSIC_BUTTONS)
+# Ejes de sus sticks: eje evdev -> (stick, eje 0 = x / 1 = y). En el Classic original HAT3 son
+# los gatillos analógicos L/R; en el Pro no se mueven (sus gatillos son botones).
+CLASSIC_STICK_AXES = {e.ABS_HAT1X: ("l", 0), e.ABS_HAT1Y: ("l", 1), e.ABS_HAT2X: ("r", 0), e.ABS_HAT2Y: ("r", 1)}
+CLASSIC_SPAN = 32  # el driver da sus sticks en unos -30..30
+CLASSIC_REST = 8
+# Por posición, como en un mando Xbox: b (abajo) = A, a (derecha) = B, y (izquierda) = X, x (arriba) = Y.
+CLASSIC_DEFAULTS = {"cB": "A", "cA": "B", "cY": "X", "cX": "Y", "cL": "LB", "cR": "RB", "cZL": "LT", "cZR": "RT",
+                    "c+": "Start", "c-": "Back", "cHome": "Guide",
+                    "cUp": "DUp", "cDown": "DDown", "cLeft": "DLeft", "cRight": "DRight"}
+CLASSIC_STICK_DEFAULTS = {"classic_lstick": "left", "classic_rstick": "right"}
+# En modo mouse (y para la combinación que lo activa) el Classic hace de Wiimote + Nunchuk:
+# cada botón se comporta como este, con sus acciones y combinaciones. ZL/ZR = C/Z, los
+# modificadores. Su stick izquierdo mueve el puntero como el del Nunchuk.
+CLASSIC_MOUSE_ALIAS = {"cB": "A", "cA": "B", "cZL": "C", "cZR": "Z", "cL": "1", "cR": "2",
+                       "c+": "+", "c-": "-", "cHome": "Home",
+                       "cUp": "Up", "cDown": "Down", "cLeft": "Left", "cRight": "Right"}
+CLASSIC_FOR = {v: k for k, v in CLASSIC_MOUSE_ALIAS.items()}  # botón del Wiimote/Nunchuk -> el del Classic
+# Con qué mando se usa el modo mouse; cambia cómo se llaman los botones en la ventana.
+MOUSE_PADS = {"wiimote": "Wiimote solo", "nunchuk": "Wiimote + Nunchuk", "classic": "Classic Controller"}
+
+
+def mouse_button_label(src, pad="nunchuk"):
+    """Nombre del botón que hay que apretar en ese mando para el botón src del modo mouse."""
+    if pad == "classic" and src in CLASSIC_FOR:
+        return source_label(CLASSIC_FOR[src])
+    return source_label(src)
+
+
+def mouse_pad_has(src, pad):
+    """Si ese mando tiene el botón src del modo mouse (C y Z son del Nunchuk)."""
+    return pad != "wiimote" or src in WIIMOTE_SOURCES
+
+
+def mouse_pad_of(player):
+    """El mando con que se usa un jugador, según lo que tiene enchufado (de state.json)."""
+    return "classic" if player.get("classic") else "nunchuk" if player.get("nunchuk") else "wiimote"
+
+
+def source_label(src):
+    """Nombre de un botón de origen, del Wiimote, el Nunchuk o el Classic."""
+    if src in SOURCES:
+        return SOURCES[src][1]
+    if src in CLASSIC_BUTTONS:
+        return CLASSIC_BUTTONS[src][1]
+    return src
 
 # Destinos en el mando Xbox: id -> etiqueta
 TARGETS = {
@@ -73,8 +135,9 @@ RECENTER_COMBOS = {"none": ((), "Desactivada"), "B+Down": (("B", "Down"), "B + C
 # Combinación que alterna entre mando de juego y mouse: id -> (fuentes, etiqueta)
 MOUSE_COMBOS = {"none": ((), "Desactivada"), "+-": (("+", "-"), "+ y − a la vez"), "1+2": (("1", "2"), "1 y 2 a la vez")}
 # Quién puede pasar al modo mouse cuando hay varios Wiimotes
+SPEAKER_SOUNDS = {"melodies": "Melodías de la bocina", "pc": "Los mismos sonidos de la PC"}
 MOUSE_PLAYERS = {"any": "Cualquiera (uno a la vez)", "p1": "Solo el jugador 1"}
-MOUSE_MOVES = {"stick": "Stick del Nunchuk", "gyro": "Giroscopio (apuntar)", "dpad": "Cruceta"}
+MOUSE_MOVES = {"stick": "Stick (Nunchuk o Classic)", "gyro": "Giroscopio (apuntar)", "dpad": "Cruceta"}
 # Acciones del modo mouse: id -> (teclas que se aprietan juntas, etiqueta)
 MOUSE_ACTIONS = {
     "none": ((), "— Nada —"),
@@ -93,14 +156,38 @@ MOUSE_ACTIONS = {
     "vol_up": ((e.KEY_VOLUMEUP,), "Subir volumen"), "vol_down": ((e.KEY_VOLUMEDOWN,), "Bajar volumen"),
     "mute": ((e.KEY_MUTE,), "Silenciar"), "play": ((e.KEY_PLAYPAUSE,), "Reproducir / pausa"),
     "keyboard": ((), "Teclado en pantalla"),
+    "alt_tab_prev": ((e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_TAB), "Ventana anterior (Alt+Shift+Tab)"),
+    "tab_next": ((e.KEY_LEFTCTRL, e.KEY_TAB), "Pestaña siguiente (Ctrl+Tab)"),
+    "tab_prev": ((e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_TAB), "Pestaña anterior (Ctrl+Shift+Tab)"),
+    "tab_close": ((e.KEY_LEFTCTRL, e.KEY_W), "Cerrar pestaña (Ctrl+W)"),
+    "tab_new": ((e.KEY_LEFTCTRL, e.KEY_T), "Pestaña nueva (Ctrl+T)"),
+    "tab_reopen": ((e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_T), "Reabrir pestaña (Ctrl+Shift+T)"),
+    "browser_close": ((e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_W), "Cerrar ventana del navegador (Ctrl+Shift+W)"),
+    "reload": ((e.KEY_F5,), "Recargar (F5)"), "fullscreen": ((e.KEY_F11,), "Pantalla completa (F11)"),
+    "copy": ((e.KEY_LEFTCTRL, e.KEY_C), "Copiar (Ctrl+C)"), "paste": ((e.KEY_LEFTCTRL, e.KEY_V), "Pegar (Ctrl+V)"),
+    "cut": ((e.KEY_LEFTCTRL, e.KEY_X), "Cortar (Ctrl+X)"), "undo": ((e.KEY_LEFTCTRL, e.KEY_Z), "Deshacer (Ctrl+Z)"),
+    "select_all": ((e.KEY_LEFTCTRL, e.KEY_A), "Seleccionar todo (Ctrl+A)"),
+    "screenshot": ((e.KEY_SYSRQ,), "Captura de pantalla"),
 }
 WHEEL_ACTIONS = {"wheel_up": 1, "wheel_down": -1}
+# Como Alt en Alt+Tab, su modificador sigue apretado mientras se mantenga la combinación.
+SWITCH_ACTIONS = {"alt_tab", "alt_tab_prev", "tab_next", "tab_prev"}
+# Mueven el foco sin que el usuario haya entrado a un campo de texto.
+FOCUS_ACTIONS = SWITCH_ACTIONS | {"close", "tab_close", "tab_reopen", "browser_close"}
+FOCUS_QUIET = 1.5  # segundos sin abrir solo el teclado en pantalla tras una de esas acciones
+COMBO_SIZES = range(2, 5)
 # + y − quedan en "Nada": son la combinación para salir y, si no, cada cambio de modo tocaría el volumen.
 MOUSE_DEFAULTS = {"move": "stick", "speed": 1.0, "invert_gyro_x": False, "invert_gyro_y": False,
                   "auto_keyboard": True,  # mostrar el teclado en pantalla al entrar a un campo de texto
                   "buttons": {"A": "left", "B": "backspace", "Z": "right", "C": "enter",
                               "Up": "wheel_up", "Down": "wheel_down", "Left": "nav_back", "Right": "nav_fwd",
-                              "1": "esc", "2": "keyboard", "Home": "super", "+": "none", "-": "none"}}
+                              "1": "esc", "2": "keyboard", "Home": "super", "+": "none", "-": "none"},
+                  "combos": [{"buttons": b, "action": a} for b, a in (
+                      (["C", "Right"], "alt_tab"), (["C", "Left"], "alt_tab_prev"), (["C", "B"], "close"),
+                      (["C", "Up"], "vol_up"), (["C", "Down"], "vol_down"), (["C", "A"], "paste"),
+                      (["Z", "Right"], "tab_next"), (["Z", "Left"], "tab_prev"), (["Z", "B"], "tab_close"),
+                      (["Z", "Up"], "tab_new"), (["Z", "Down"], "tab_reopen"), (["Z", "A"], "copy"),
+                      (["C", "Z"], "play"), (["C", "Z", "B"], "browser_close"))]}
 # Motion Plus: eje evdev -> (eje del stick, invertido). Medido con un RVL-CNT-01-TR:
 # RY = giro izq./der. (derecha da negativo), RZ = punta arriba/abajo (arriba da
 # positivo; en Xbox arriba es negativo). RX (alabeo) no se usa.
@@ -170,7 +257,7 @@ PROFILE_OPTIONS = {"deadzone": 0.10, "tilt_sensitivity": 1.0, "invert_tilt_y": F
 # Avisos en la PC (sonido y notificación de escritorio): evento -> etiqueta.
 SOUND_EVENTS = {"connect": "Wiimote conectado", "disconnect": "Wiimote apagado o desconectado",
                 "battery": "Batería baja del Wiimote",
-                "recenter": "Giroscopio recentrado", "nunchuk": "Nunchuk conectado / desconectado",
+                "recenter": "Giroscopio recentrado", "nunchuk": "Nunchuk o Classic conectado / desconectado",
                 "mouse": "Modo mouse activado / desactivado"}
 SOUND_DIRS = [CONFIG.parent / "sonidos", Path(__file__).resolve().parent / "sonidos"]  # los del usuario primero
 SOUND_EXTS = {".wav", ".mp3", ".ogg", ".oga", ".flac", ".opus"}
@@ -182,6 +269,9 @@ GLOBAL_OPTIONS = {"idle_timeout_min": 10, "recenter_combo": "B+Down", "rumble": 
                   "notifications": {"connect": True, "disconnect": True, "battery": True,
                                     "recenter": False, "nunchuk": False, "mouse": False},
                   "mouse_players": "any",
+                  "speaker": False, "speaker_volume": 100,  # experimental: los avisos en la bocina del Wiimote
+                  "speaker_sounds": "melodies",
+                  "news": {"seen": "", "read": []},  # wii_news.py
                   # Por Wiimote (su MAC): {"name": ..., "profile": ...}; sin perfil usa "active".
                   "devices": {},
                   "ui": {"animations": True, "theme": "system"}}
@@ -199,12 +289,68 @@ BATTERY_LOW = (20, 10)  # avisa al bajar de cada nivel (%), una vez por conexió
 BATTERY_CHECK = 120  # segundos entre lecturas de la batería (cada una le pide su estado al Wiimote)
 
 
+def complete_profile(p):
+    """Rellena lo que le falte a un perfil (p. ej. uno de antes del Classic Controller)."""
+    for k, v in PROFILE_OPTIONS.items():
+        p.setdefault(k, v)
+    buttons = p.setdefault("buttons", {})
+    p.setdefault("nunchuk_stick", "left")
+    p.setdefault("tilt", "none")
+    p.setdefault("gyro", "none")
+    for k, v in CLASSIC_DEFAULTS.items():
+        buttons.setdefault(k, v)
+    for k, v in CLASSIC_STICK_DEFAULTS.items():
+        p.setdefault(k, v)
+    return p
+
+
 def new_profile():
-    return copy.deepcopy(RECOMMENDED_PROFILE) | PROFILE_OPTIONS
+    return complete_profile(copy.deepcopy(RECOMMENDED_PROFILE))
+
+
+def parse_combos(items):
+    """Las combinaciones válidas de la configuración como [(botones, acción), ...]."""
+    combos = {}
+    for item in items if isinstance(items, list) else []:
+        try:
+            buttons, action = frozenset(item["buttons"]), item["action"]
+        except (KeyError, TypeError):
+            continue
+        if (len(buttons) in COMBO_SIZES and buttons <= SOURCES.keys() and action != "none"
+                and action in MOUSE_ACTIONS):
+            combos.setdefault(buttons, action)
+    return list(combos.items())
+
+
+def combo_label(buttons, pad="nunchuk"):
+    """Los botones de una combinación del modo mouse, con sus nombres en ese mando."""
+    return " + ".join(mouse_button_label(s, pad) for s in SOURCES if s in buttons)
+
+
+def mouse_toggle_label(combo, pad="nunchuk"):
+    """La combinación que entra y sale del modo mouse, con los nombres de ese mando."""
+    buttons, label = MOUSE_COMBOS.get(combo, MOUSE_COMBOS["none"])
+    if not buttons:
+        return label
+    return " y ".join(mouse_button_label(s, pad) for s in buttons) + " a la vez"
+
+
+def combo_problem(cfg, buttons):
+    """Por qué no se puede añadir esta combinación, o None."""
+    buttons = frozenset(buttons)
+    if len(buttons) not in COMBO_SIZES:
+        return f"Elige de {COMBO_SIZES[0]} a {COMBO_SIZES[-1]} botones"
+    if any(b == buttons for b, _ in parse_combos(cfg["mouse"]["combos"])):
+        return "Esa combinación ya existe"
+    for system in (MOUSE_COMBOS.get(cfg["mouse_combo"], MOUSE_COMBOS["none"]),
+                   RECENTER_COMBOS.get(cfg["recenter_combo"], RECENTER_COMBOS["none"])):
+        if system[0] and buttons.issuperset(system[0]):
+            return f"Choca con «{system[1]}», que ya usa esos botones"
+    return None
 
 
 def default_config():
-    profiles = {n: p | PROFILE_OPTIONS for n, p in copy.deepcopy(DEFAULT_PROFILES).items()}
+    profiles = {n: complete_profile(p) for n, p in copy.deepcopy(DEFAULT_PROFILES).items()}
     return ({"active": RECOMMENDED} | copy.deepcopy(GLOBAL_OPTIONS)
             | {"profiles": profiles, "default_profiles_seen": list(DEFAULT_PROFILES)})
 
@@ -243,15 +389,10 @@ def load_config(path=CONFIG):
     seen = cfg.setdefault("default_profiles_seen", [n for n in DEFAULT_PROFILES if n != STEAM_INPUT])
     added = [n for n in DEFAULT_PROFILES if n not in seen]
     for name in added:
-        cfg["profiles"].setdefault(name, copy.deepcopy(DEFAULT_PROFILES[name]) | PROFILE_OPTIONS)
+        cfg["profiles"].setdefault(name, copy.deepcopy(DEFAULT_PROFILES[name]))
         seen.append(name)
     for p in cfg["profiles"].values():
-        for k, v in PROFILE_OPTIONS.items():
-            p.setdefault(k, v)
-        p.setdefault("buttons", {})
-        p.setdefault("nunchuk_stick", "left")
-        p.setdefault("tilt", "none")
-        p.setdefault("gyro", "none")
+        complete_profile(p)
     if added:
         save_config(cfg, path)
     return cfg
@@ -281,6 +422,38 @@ def delete_profile(cfg, name):
     for d in cfg["devices"].values():
         if d.get("profile") == name:
             del d["profile"]
+
+
+def start_learning():
+    """La ventana empieza a detectar botones físicos (ver LEARN)."""
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    LEARN_LOG.write_text("")
+    tmp = LEARN.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"pid": os.getpid()}))
+    tmp.replace(LEARN)
+
+
+def stop_learning():
+    LEARN.unlink(missing_ok=True)
+
+
+def read_learned(offset):
+    """Lo que anotó el puente desde offset: ([{"player", "number", "src"}, ...], nuevo offset).
+    src es un botón (p. ej. "cB") o "stick:<clave del perfil>" (p. ej. "stick:nunchuk_stick")."""
+    try:
+        with open(LEARN_LOG, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except OSError:
+        return [], offset
+    end = data.rfind(b"\n") + 1  # solo líneas completas
+    events = []
+    for line in data[:end].splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass
+    return events, offset + end
 
 
 def read_state():
@@ -547,6 +720,7 @@ class Mouse:
         keys = [*range(e.KEY_ESC, e.KEY_MICMUTE + 1), e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE]
         self.ui = UInput({e.EV_KEY: keys, e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL]}, name=MOUSE_NAME)
         self.held = {}        # acción -> fuentes que la mantienen
+        self.switch_mods = []  # modificadores que deja apretados switch()
         self.wheel_next = {}  # acción de rueda mantenida -> cuándo repetirla
         self.velocity = (0.0, 0.0)  # px/s del stick o la cruceta
         self.frac = [0.0, 0.0]      # fracciones de píxel pendientes
@@ -571,6 +745,29 @@ class Mouse:
         for code in codes if srcs else reversed(codes):  # Alt antes que la tecla, y se suelta después
             self.ui.write(e.EV_KEY, code, int(bool(srcs)))
             self.ui.syn()
+
+    def switch(self, action):
+        """Toca la tecla de la acción y deja apretado su modificador hasta release_switch()."""
+        *mods, code = MOUSE_ACTIONS[action][0]
+        for m in reversed(self.switch_mods):
+            if m not in mods:
+                self.ui.write(e.EV_KEY, m, 0)
+        for m in mods:
+            if m not in self.switch_mods:
+                self.ui.write(e.EV_KEY, m, 1)
+        self.switch_mods = mods
+        self.ui.syn()
+        self.ui.write(e.EV_KEY, code, 1)
+        self.ui.syn()
+        self.ui.write(e.EV_KEY, code, 0)
+        self.ui.syn()
+
+    def release_switch(self):
+        for m in reversed(self.switch_mods):
+            self.ui.write(e.EV_KEY, m, 0)
+        if self.switch_mods:
+            self.ui.syn()
+        self.switch_mods = []
 
     def tap(self, strokes):
         """Escribe [(tecla, modificadores), ...] tecla a tecla, como alguien tecleando."""
@@ -618,16 +815,132 @@ class Mouse:
         return max(0.005, wait)
 
     def busy(self):
-        return any(self.held.values()) or any(self.velocity)
+        return any(self.held.values()) or any(self.velocity) or bool(self.switch_mods)
 
     def reset(self):
         for action, srcs in list(self.held.items()):
             for s in list(srcs):
                 self.press(action, s, False)
+        self.release_switch()
         self.velocity, self.frac = (0.0, 0.0), [0.0, 0.0]
 
     def close(self):
         self.ui.close()
+
+
+class Chords:
+    """Combinaciones de 2 a 4 botones del modo mouse, sobre la función normal de cada botón.
+
+    C y Z esperan a soltarse, el tiempo que haga falta, si están en alguna combinación.
+    Los botones del Wiimote solo esperan WINDOW si forman una combinación sin Nunchuk;
+    pasado ese tiempo actúan solos, para poder arrastrar con A. Una combinación contenida
+    en otra más larga se dispara al soltarla."""
+
+    WINDOW = 0.15
+    MODIFIERS = frozenset(("C", "Z"))
+
+    def __init__(self, combos, solo, fire, free):
+        self.combos, self.solo, self.fire, self.free = combos, solo, fire, free
+        self.waits = set()
+        for buttons, _ in combos:
+            self.waits |= buttons & self.MODIFIERS or buttons
+        self.down, self.used, self.soloed = set(), set(), set()
+        self.waiting = {}    # botón que espera -> hasta cuándo
+        self.pending = None  # combinación que se dispara al soltarla
+        self.held = None     # combinación disparada que sigue apretada
+
+    def press(self, src, now):
+        self.down.add(src)
+        fits = [c for c in self.combos if src in c[0] and c[0] <= self.down]
+        if fits:
+            best = max(fits, key=lambda c: len(c[0]))
+            if any(best[0] < buttons for buttons, _ in self.combos):
+                self.absorb(best[0])
+                self.pending = best
+            else:
+                self.trigger(best)
+            return
+        live = self.down - self.soloed - self.used
+        growing = len(live) > 1 and any(live < buttons for buttons, _ in self.combos)
+        if not growing:
+            self.settle(src)
+        if src in self.waits or growing:
+            self.waiting[src] = math.inf if src in self.MODIFIERS else now + self.WINDOW
+        else:
+            self.start_solo(src)
+
+    def release(self, src):
+        self.down.discard(src)
+        if self.pending and src in self.pending[0]:
+            self.tap(self.pending)
+        if self.held and src in self.held[0]:
+            self.fire(self.held[1], False)
+            self.held = None
+        if self.waiting.pop(src, None) is not None:
+            self.solo(src, True)
+            self.solo(src, False)
+        elif src in self.soloed:
+            self.soloed.discard(src)
+            self.solo(src, False)
+        had_used = bool(self.used)
+        self.used.discard(src)
+        if had_used and not self.used:
+            self.free()
+
+    def tick(self, now):
+        """Los que ya no pueden esperar más actúan solos; devuelve en cuántos segundos volver a llamar."""
+        for src, until in list(self.waiting.items()):
+            if now >= until:
+                del self.waiting[src]
+                self.start_solo(src)
+        return min(self.waiting.values(), default=math.inf) - now
+
+    def forget(self, buttons):
+        """Estos botones acaban de usarse en una combinación del sistema."""
+        self.down.difference_update(buttons)
+        self.used.difference_update(buttons)
+        self.soloed.difference_update(buttons)
+        for src in buttons:
+            self.waiting.pop(src, None)
+
+    def reset(self):
+        self.down.clear(), self.used.clear(), self.soloed.clear(), self.waiting.clear()
+        self.pending = self.held = None
+
+    def start_solo(self, src):
+        self.soloed.add(src)
+        self.solo(src, True)
+
+    def absorb(self, buttons):
+        """Estos botones ya no harán su función normal."""
+        for src in buttons & self.soloed:
+            self.soloed.discard(src)
+            self.solo(src, False)
+        for src in buttons:
+            self.waiting.pop(src, None)
+        self.used |= buttons
+
+    def trigger(self, combo):
+        self.absorb(combo[0])
+        self.pending = None
+        if self.held:
+            self.fire(self.held[1], False)
+        self.held = combo
+        self.fire(combo[1], True)
+
+    def tap(self, combo):
+        self.pending = None
+        self.fire(combo[1], True)
+        self.fire(combo[1], False)
+
+    def settle(self, src):
+        """Otro botón deshizo lo que esperaba: C y Z pierden su pulsación y el resto actúa."""
+        if self.pending:
+            self.tap(self.pending)
+        for other in list(self.waiting):
+            if other != src:
+                del self.waiting[other]
+                self.used.add(other) if other in self.MODIFIERS else self.start_solo(other)
 
 
 warned = set()
@@ -793,7 +1106,8 @@ class Player:
         self.mouse_stick = [0.0, 0.0]  # stick del Nunchuk en modo mouse
         self.dpad_since = None  # desde cuándo la cruceta mueve el puntero (para acelerarlo)
         self.stale = set()  # nodos de accesorios quitados que aún no desaparecen
-        self.nunchuk_gone = None  # cuándo se quitó el Nunchuk, si su aviso está pendiente
+        self.unplugged = {}  # accesorio quitado -> cuándo, mientras su aviso está pendiente
+        self.learn_axes = {}  # asistente: stick -> [x, y], para avisar una vez por movimiento
         self.motion = {}  # eje del acelerómetro -> último valor que contó como movimiento
         self.battery = self.battery_level = None
         self.battery_warned = set()  # niveles de BATTERY_LOW ya avisados
@@ -824,17 +1138,23 @@ class Player:
         self.battery = battery_path(self.wiimote.path)
         self.battery_level = battery_level(self.battery)
         battery = f" · Batería: {self.battery_level} %" if self.battery_level is not None else ""
-        self.bridge.notify("connect", f"{self.label} conectado", f"Mando virtual {self.number}{battery}")
+        self.bridge.notify("connect", f"{self.label} conectado", f"Mando virtual {self.number}{battery}", player=self)
         self.battery_reads.append(self.battery_level)
+
+    def speak(self, event):
+        path = wii_speaker.ruta_de(self.group)
+        return bool(path) and wii_speaker.sonar(path, event, self.bridge.speaker_volume,
+                                                wii_speaker.sonido_de(self.bridge.cfg, event))
 
     def load_profile(self):
         cfg = self.bridge.cfg
         name = self.bridge.devices.get(self.id, {}).get("profile")
         self.profile_name = name if name in cfg["profiles"] else cfg["active"]
         self.profile = cfg["profiles"][self.profile_name]
-        self.buttons = {SOURCES[s][0]: (s, t) for s, t in self.profile["buttons"].items() if s in SOURCES}
+        self.buttons = {s: t for s, t in self.profile["buttons"].items() if s in SOURCES or s in CLASSIC_BUTTONS}
         self.pad.reset()
         self.make_axes()
+        self.chords = Chords(self.bridge.combos, self.mouse_button, self.mouse_combo_action, self.release_switch)
         print(f"[{self.label}] Perfil: {self.profile_name}")
 
     def make_axes(self):
@@ -842,6 +1162,9 @@ class Player:
         cx, cy = getattr(self, "nunchuk_center", (0, 0))
         self.nunchuk_axes = (Axis(cx, 95, p["deadzone"], limit=NUNCHUK_SPAN),
                              Axis(cy, 95, p["deadzone"], invert=True, limit=NUNCHUK_SPAN))
+        center = getattr(self, "classic_center", {})
+        self.classic_axes = {code: Axis(center.get(code, 0), 24, p["deadzone"], invert=i == 1, limit=CLASSIC_SPAN)
+                             for code, (_, i) in CLASSIC_STICK_AXES.items()}
         span = 100 / max(0.1, p["tilt_sensitivity"])
         self.tilt_axes = (Axis(0, span, 0.15, invert=True), Axis(0, span, 0.15, invert=p["invert_tilt_y"]))
         old = getattr(self, "gyro_axes", {})  # conservar la calibración al recargar
@@ -855,7 +1178,7 @@ class Player:
         # abiertos, el Wiimote envía datos sin parar y gasta más batería.
         p = self.profile
         gyro = self.bridge.mouse_cfg["move"] == "gyro" if self.mouse_mode else p["gyro"] != "none"
-        return {NUNCHUK} | ({ACCEL} if p["tilt"] != "none" else set()) | ({MOTIONPLUS} if gyro else set())
+        return {NUNCHUK, CLASSIC} | ({ACCEL} if p["tilt"] != "none" else set()) | ({MOTIONPLUS} if gyro else set())
 
     def attach_extras(self, first=False):
         for name in self.wanted() - self.extras.keys():
@@ -867,27 +1190,49 @@ class Player:
                     continue
                 self.devices[d.fd] = d
                 self.extras[name] = d
+                self.bridge.state_dirty = True
                 if name == NUNCHUK:
                     # El driver ya centra el stick en 0. Si al conectarlo se estaba moviendo (o
                     # llegó un dato basura al enchufarlo), ese no es el reposo: mejor 0.
                     center = (d.absinfo(e.ABS_HAT0X).value, d.absinfo(e.ABS_HAT0Y).value)
                     self.nunchuk_center = tuple(c if abs(c) <= NUNCHUK_REST else 0 for c in center)
                     self.make_axes()
-                    print(f"[{self.label}] Nunchuk conectado")
+                elif name == CLASSIC:
+                    self.classic_center = {}
+                    for code in CLASSIC_STICK_AXES:
+                        rest = d.absinfo(code).value
+                        self.classic_center[code] = rest if abs(rest) <= CLASSIC_REST else 0
+                    self.make_axes()
+                if name in (NUNCHUK, CLASSIC):
+                    what = "Nunchuk" if name == NUNCHUK else "Classic Controller"
+                    print(f"[{self.label}] {what} conectado")
                     if not first:  # al encender ya suena el aviso del Wiimote
-                        self.bridge.notify("nunchuk", f"{self.label}: Nunchuk conectado")
+                        self.bridge.notify("nunchuk", f"{self.label}: {what} conectado", player=self)
 
     def detach(self, name, gone):
         d = self.extras.pop(name)
+        self.bridge.state_dirty = True
         self.devices.pop(d.fd, None)
         d.close()
         self.pad.reset()
         if name == NUNCHUK:
             self.mouse_stick = [0.0, 0.0]
+            self.down.difference_update(NUNCHUK_SOURCES)  # ya no llegará el evento de soltarlos
+            if self.mouse_mode:
+                self.bridge.mouse.reset()
+                self.chords.reset()
+        elif name == CLASSIC:
+            self.down.difference_update(CLASSIC_SOURCES)
+            self.suppressed.difference_update(CLASSIC_SOURCES)
+            if self.mouse_mode:
+                self.mouse_stick = [0.0, 0.0]
+                self.down.difference_update(CLASSIC_MOUSE_ALIAS.values())
+                self.bridge.mouse.reset()
+                self.chords.reset()
         if gone:
             self.stale.add(d.path)
-            if name == NUNCHUK:
-                self.nunchuk_gone = time.monotonic()
+            if name in (NUNCHUK, CLASSIC):
+                self.unplugged[name] = time.monotonic()
 
     def scan(self):
         present = set(evdev.list_devices())
@@ -920,13 +1265,27 @@ class Player:
         for ev in events:
             if ev.type == e.EV_KEY:
                 self.last_input = time.monotonic()
-                self.handle_button(ev.code, ev.value)
+                self.handle_button(ev.code, ev.value, classic=dev.name == CLASSIC)
+            elif ev.type == e.EV_ABS and dev.name == CLASSIC and ev.code in CLASSIC_STICK_AXES:
+                stick, i = CLASSIC_STICK_AXES[ev.code]
+                value = self.classic_axes[ev.code].convert(ev.value)
+                if abs(value) > ACTIVITY:
+                    self.last_input = time.monotonic()
+                if self.bridge.learning:
+                    self.learn_stick("classic_" + stick + "stick", i, value)
+                elif self.mouse_mode:
+                    if stick == "l":  # el stick izquierdo mueve el puntero
+                        self.mouse_stick[i] = value
+                else:
+                    self.handle_stick(p["classic_" + stick + "stick"], i, value, "classic_" + stick)
             elif ev.type == e.EV_ABS and dev.name == NUNCHUK and ev.code in (e.ABS_HAT0X, e.ABS_HAT0Y):
                 i = ev.code == e.ABS_HAT0Y
                 value = self.nunchuk_axes[i].convert(ev.value)
                 if abs(value) > ACTIVITY:
                     self.last_input = time.monotonic()
-                if self.mouse_mode:
+                if self.bridge.learning:
+                    self.learn_stick("nunchuk_stick", i, value)
+                elif self.mouse_mode:
                     self.mouse_stick[i] = value
                 else:
                     self.handle_stick(p["nunchuk_stick"], i, value)
@@ -935,7 +1294,8 @@ class Player:
                     self.motion[ev.code] = ev.value
                     self.last_input = time.monotonic()
                 # Si el giroscopio usa el mismo stick, manda él.
-                if ev.code in (e.ABS_RX, e.ABS_RY) and p["tilt"] != p["gyro"] and not self.mouse_mode:
+                if ev.code in (e.ABS_RX, e.ABS_RY) and p["tilt"] != p["gyro"] and not self.mouse_mode \
+                        and not self.bridge.learning:
                     i = ev.code == e.ABS_RY
                     self.handle_stick(p["tilt"], i, self.tilt_axes[i].convert(ev.value))
             elif ev.type == e.EV_ABS and dev.name == MOTIONPLUS and ev.code in GYRO_AXES:
@@ -947,13 +1307,21 @@ class Player:
                 value = self.gyro_axes[ev.code].convert(ev.value, ev.timestamp())
                 if abs(value) > ACTIVITY:
                     self.last_input = time.monotonic()
-                self.handle_stick(p["gyro"], GYRO_AXES[ev.code][0], value)
+                if not self.bridge.learning:
+                    self.handle_stick(p["gyro"], GYRO_AXES[ev.code][0], value)
             elif ev.type == e.EV_SYN:
                 self.pad.syn()
 
-    def handle_button(self, code, value):
-        src = SOURCE_OF.get(code)
+    def handle_button(self, code, value, classic=False):
+        src = (CLASSIC_OF if classic else SOURCE_OF).get(code)
         if src is None:
+            return
+        if self.bridge.learning:  # el asistente de la ventana: avisar en vez de jugar
+            if value == 1:
+                self.bridge.learned(self, src)
+            return
+        if classic:
+            self.handle_classic(src, value)
             return
         b = self.bridge
         self.down.add(src) if value else self.down.discard(src)
@@ -968,38 +1336,107 @@ class Player:
                         self.pad.press(self.profile["buttons"].get(s, "none"), s, False)
                         if self.mouse_mode:
                             b.mouse.press(b.mouse_cfg["buttons"].get(s, "none"), s, False)
+                    self.chords.forget(combo)
                     self.suppressed.update(combo)
                     action()
                     return
         if self.mouse_mode:
-            action = b.mouse_cfg["buttons"].get(src, "none")
-            if b.kb.visible and b.kb.button(src, bool(value), time.monotonic()):
+            if value == 2:
                 return
-            if action == "keyboard":
-                if value == 1:
-                    b.kb.hide() if b.kb.visible else b.show_keyboard()
-            elif not (src in ("Up", "Down", "Left", "Right") and self.dpad_moves()):
-                b.mouse.press(action, src, bool(value))
-        elif code in self.buttons:
-            src, target = self.buttons[code]
-            self.pad.press(target, src, bool(value))
+            if b.kb.visible:
+                self.mouse_button(src, bool(value))
+            elif value:
+                self.chords.press(src, time.monotonic())
+            else:
+                self.chords.release(src)
+        elif src in self.buttons:
+            self.pad.press(self.buttons[src], src, bool(value))
+
+    def handle_classic(self, src, value):
+        """Un botón del Classic. En modo mouse hace de su botón equivalente del Wiimote/Nunchuk;
+        jugando, va a su destino del perfil, salvo si completa la combinación del modo mouse."""
+        b = self.bridge
+        alias = CLASSIC_MOUSE_ALIAS.get(src)
+        if self.mouse_mode:
+            if src in self.suppressed:  # la combinación que acaba de activar el modo mouse
+                if not value:
+                    self.suppressed.discard(src)
+                    self.down.discard(src)
+                return
+            if alias:
+                self.handle_button(SOURCES[alias][0], value)
+            return
+        self.down.add(src) if value else self.down.discard(src)
+        if not value and alias:  # lo que dejó la combinación al salir del modo mouse
+            self.suppressed.discard(alias)
+            self.down.discard(alias)
+        if src in self.suppressed:
+            if not value:
+                self.suppressed.discard(src)
+            return
+        if value == 1 and b.mouse_combo:
+            held = {CLASSIC_MOUSE_ALIAS.get(s) for s in self.down if s in CLASSIC_BUTTONS}
+            if held.issuperset(b.mouse_combo):
+                used = {s for s in self.down if CLASSIC_MOUSE_ALIAS.get(s) in b.mouse_combo}
+                for s in used:
+                    self.pad.press(self.buttons.get(s, "none"), s, False)
+                self.suppressed.update(used)
+                b.toggle_mouse(self)
+                return
+        if value != 2:
+            self.pad.press(self.buttons.get(src, "none"), src, bool(value))
+
+    def mouse_button(self, src, on):
+        """La función normal de un botón en modo mouse."""
+        b = self.bridge
+        action = b.mouse_cfg["buttons"].get(src, "none")
+        if b.kb.visible and b.kb.button(src, on, time.monotonic()):
+            return
+        if action in FOCUS_ACTIONS:
+            b.ignore_focus()
+        if action == "keyboard":
+            if on:
+                b.kb.hide() if b.kb.visible else b.show_keyboard()
+        elif not (src in ("Up", "Down", "Left", "Right") and self.dpad_moves()):
+            b.mouse.press(action, src, on)
+
+    def release_switch(self):
+        if self.bridge.mouse.switch_mods:
+            self.bridge.ignore_focus()  # soltar Alt es lo que cambia de ventana
+        self.bridge.mouse.release_switch()
+
+    def mouse_combo_action(self, action, on):
+        b = self.bridge
+        if action in FOCUS_ACTIONS:
+            b.ignore_focus()
+        if action == "keyboard":
+            if on:
+                b.kb.hide() if b.kb.visible else b.show_keyboard()
+        elif action in SWITCH_ACTIONS:
+            if on:
+                b.mouse.switch(action)
+        else:
+            b.mouse.press(action, "combo", on)
 
     def mode_changed(self):
         """Entró o salió del modo mouse."""
         self.pad.reset()
+        self.chords.reset()
         self.mouse_stick = [0.0, 0.0]
         self.bridge.rescan = True  # p. ej. abrir el Motion Plus si el puntero va con el giroscopio
         if self.rumble and self.bridge.rumble_on:
             self.rumble.pulse(0.15)
         mode = "Modo mouse" if self.mouse_mode else "Modo mando de juego"
-        self.bridge.notify("mouse", f"{self.label}: {mode.lower()}")
+        self.bridge.notify("mouse", f"{self.label}: {mode.lower()}", player=self)
         print(f"[{self.label}] {mode}")
 
     def dpad_moves(self):
         """En modo mouse, la cruceta mueve el puntero si se eligió así o si falta el
         Nunchuk / Motion Plus elegido para moverlo."""
         move = self.bridge.mouse_cfg["move"]
-        return move == "dpad" or {"stick": NUNCHUK, "gyro": MOTIONPLUS}.get(move) not in self.extras
+        if move == "stick":
+            return NUNCHUK not in self.extras and CLASSIC not in self.extras
+        return move == "dpad" or MOTIONPLUS not in self.extras
 
     def mouse_velocity(self, now):
         """Velocidad del puntero (px/s) según el stick o la cruceta; el giroscopio lo mueve aparte."""
@@ -1007,8 +1444,9 @@ class Player:
         if self.bridge.kb.visible:  # la cruceta y el stick eligen teclas
             return 0.0, 0.0
         if self.dpad_moves():
-            dx = ("Right" in self.down) - ("Left" in self.down)
-            dy = ("Down" in self.down) - ("Up" in self.down)
+            down = self.down - self.chords.used  # la cruceta de una combinación no mueve el puntero
+            dx = ("Right" in down) - ("Left" in down)
+            dy = ("Down" in down) - ("Up" in down)
             if not (dx or dy):
                 self.dpad_since = None
                 return 0.0, 0.0
@@ -1040,32 +1478,46 @@ class Player:
             g.recenter()
         if self.rumble and self.bridge.rumble_on:
             self.rumble.pulse(0.15)  # aviso de que se recentró
-        self.bridge.notify("recenter", f"{self.label}: giroscopio recentrado")
+        self.bridge.notify("recenter", f"{self.label}: giroscopio recentrado", player=self)
         print(f"[{self.label}] Giroscopio recentrado")
 
-    def handle_stick(self, mode, axis_id, value):
+    def learn_stick(self, key, axis_id, value):
+        """Asistente: avisa una vez cuando el stick se empuja a fondo y otra al volver a soltarlo."""
+        axes = self.learn_axes.setdefault(key, [0.0, 0.0, False])
+        axes[axis_id] = value
+        far = max(abs(axes[0]), abs(axes[1]))
+        if far > 0.6 and not axes[2]:
+            axes[2] = True
+            self.bridge.learned(self, "stick:" + key)
+        elif far < 0.2:
+            axes[2] = False
+
+    def handle_stick(self, mode, axis_id, value, src="stick"):
         """axis_id: 0 = x, 1 = y; value en -1..1 con y positivo = abajo."""
         if mode in STICK_AXES:
             self.pad.move(STICK_AXES[mode][axis_id], value)
         elif mode == "dpad":
             neg, pos = DIGITAL_AXES[(e.ABS_HAT0X, e.ABS_HAT0Y)[axis_id]]
-            self.pad.press(neg, "stick", value < -0.5)
-            self.pad.press(pos, "stick", value > 0.5)
+            self.pad.press(neg, src, value < -0.5)
+            self.pad.press(pos, src, value > 0.5)
 
     def tick(self, now):
         """Trabajo por tiempo (vibración, apagado, batería...); devuelve en cuántos segundos volver."""
         b = self.bridge
         timeout = math.inf
-        if self.nunchuk_gone is not None:
-            if now - self.nunchuk_gone >= UNPLUG_GRACE:
-                self.nunchuk_gone = None
-                print(f"[{self.label}] Nunchuk desconectado")
-                b.notify("nunchuk", f"{self.label}: Nunchuk desconectado")
+        for name, since in list(self.unplugged.items()):
+            if now - since >= UNPLUG_GRACE:
+                del self.unplugged[name]
+                what = "Nunchuk" if name == NUNCHUK else "Classic Controller"
+                print(f"[{self.label}] {what} desconectado")
+                b.notify("nunchuk", f"{self.label}: {what} desconectado", player=self)
             else:
-                timeout = self.nunchuk_gone + UNPLUG_GRACE - now
+                timeout = min(timeout, since + UNPLUG_GRACE - now)
         if self.rumble:
             level, ends = self.pad.rumble_level(now)
             timeout = min(timeout, ends, self.rumble.update(level if b.rumble_on else 0.0, now))
+        if self.mouse_mode:
+            timeout = min(timeout, self.chords.tick(now))
         if any(self.pad.held.values()) or (self.mouse_mode and b.mouse.busy()):  # botón mantenido
             self.last_input = now
         if b.idle_timeout and now - self.last_input > b.idle_timeout:
@@ -1074,6 +1526,7 @@ class Player:
             self.pad.reset()
             if self.mouse_mode:
                 b.mouse.reset()
+                self.chords.reset()
             if power_off(self.wiimote):
                 self.idle_off = True
             else:
@@ -1093,7 +1546,7 @@ class Player:
                 self.battery_warned.update(low)
                 print(f"[{self.label}] Batería baja del Wiimote: {level} %")
                 b.notify("battery", f"{self.label}: batería baja", f"Queda {level} %. Cambia las pilas pronto.",
-                         urgency="critical" if min(low) == min(BATTERY_LOW) else "normal")
+                         urgency="critical" if min(low) == min(BATTERY_LOW) else "normal", player=self)
         return timeout
 
     def close(self, gone, wait=False):
@@ -1135,6 +1588,8 @@ class Bridge:
         self.rescan = False  # buscar accesorios ya (p. ej. abrir el Motion Plus al entrar al modo mouse)
         self.state_dirty = True
         self.full_warned = False
+        self.focus_quiet = 0.0  # hasta cuándo no abrir solo el teclado en pantalla
+        self.learning = False  # la ventana está detectando botones (ver LEARN)
         self.kb = wii_keyboard.Keyboard(mouse.tap)
         self.reload()
 
@@ -1147,8 +1602,10 @@ class Bridge:
         self.mouse_combo = MOUSE_COMBOS.get(cfg["mouse_combo"], MOUSE_COMBOS["none"])[0]
         self.mouse_players = cfg["mouse_players"]
         self.mouse_cfg = cfg["mouse"]
+        self.combos = parse_combos(cfg["mouse"]["combos"])
         self.rumble_on = cfg["rumble"]
         self.sounds = cfg["sounds"]
+        self.speaker_volume = cfg["speaker_volume"] if cfg["speaker"] else None
         self.notifications = cfg["notifications"]
         self.devices = cfg["devices"]
         owner = self.mouse_owner
@@ -1162,16 +1619,47 @@ class Bridge:
             print(f"Perfil por defecto: {cfg['active']}")
         self.state_dirty = True
 
+    def check_learning(self):
+        """¿Sigue abierto el asistente de la ventana? Si la ventana se cerró sin avisar, se acaba."""
+        try:
+            os.kill(json.loads(LEARN.read_text())["pid"], 0)
+            on = True
+        except FileNotFoundError:
+            on = False
+        except (OSError, ValueError, KeyError, TypeError):
+            on = False
+            LEARN.unlink(missing_ok=True)
+        if on != self.learning:
+            self.learning = on
+            for p in self.players.values():
+                p.pad.reset()
+                p.down.clear()
+                p.suppressed.clear()
+                p.learn_axes.clear()
+            if self.mouse_owner:
+                self.mouse.reset()
+            print("Detectando botones para la ventana" if on else "Fin de la detección de botones")
+
+    def learned(self, player, src):
+        try:
+            with open(LEARN_LOG, "a") as f:
+                f.write(json.dumps({"player": player.id, "number": player.number, "src": src}) + "\n")
+        except OSError:
+            pass
+
     def config_changed(self):
         try:
             return self.config_path.stat().st_mtime != self.mtime
         except FileNotFoundError:
             return False
 
-    def notify(self, event, summary=None, body="", urgency="normal", wait=False):
-        """Aviso en la PC: notificación de escritorio (si está activada para ese evento) y sonido."""
+    def notify(self, event, summary=None, body="", urgency="normal", wait=False, player=None):
+        """Aviso: notificación de escritorio (si está activada para ese evento) y sonido en la
+        PC y, si se activó, también en la bocina de ese Wiimote."""
         if self.notifications.get(event):
             notify_desktop(summary or SOUND_EVENTS[event], body, urgency, event != "battery", wait)
+        if self.sounds.get(event) and self.speaker_volume is not None and player:
+            player.speak(event)
         play_on_pc(self.sounds.get(event), wait)
 
     # --- jugadores --------------------------------------------------------------
@@ -1260,8 +1748,13 @@ class Bridge:
             self.kb.stop_watch()
 
     def show_keyboard(self, auto=False):
+        if self.mouse_owner:
+            self.mouse_owner.chords.reset()
         self.mouse.reset()  # p. ej. el clic con A que entró al campo de texto sigue apretado
-        self.kb.show(auto)
+        self.kb.show(auto, classic=bool(self.mouse_owner and CLASSIC in self.mouse_owner.extras))
+
+    def ignore_focus(self):
+        self.focus_quiet = time.monotonic() + FOCUS_QUIET
 
     def focus_changed(self):
         """Aviso del vigilante de foco: mostrar el teclado al entrar a un campo de texto, quitarlo al salir."""
@@ -1269,14 +1762,17 @@ class Bridge:
         if not self.mouse_owner or text is None:
             return
         if text and not self.kb.visible:
-            self.show_keyboard(auto=True)
+            if time.monotonic() >= self.focus_quiet:
+                self.show_keyboard(auto=True)
         elif not text and self.kb.auto:
             self.kb.hide()
 
     # --- bucle ------------------------------------------------------------------
     def write_state(self):
         players = [{"id": p.id, "number": p.number, "name": p.label, "profile": p.profile_name,
-                    "pad": p.pad.phys, "mouse": p.mouse_mode, "battery": p.battery_level}
+                    "pad": p.pad.phys, "mouse": p.mouse_mode, "battery": p.battery_level,
+                    "classic": CLASSIC in p.extras, "nunchuk": NUNCHUK in p.extras,
+                    "hidraw": wii_speaker.ruta_de(p.group)}
                    for p in sorted(self.players.values(), key=lambda p: p.number)]
         try:
             STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -1291,7 +1787,7 @@ class Bridge:
         """Atiende a los Wiimotes. Con once, vuelve cuando ya no queda ninguno."""
         deadline = time.monotonic() + ONCE_WAIT
         seen = False
-        last_scan = -math.inf
+        last_scan = last_learn = -math.inf
         timeout = 0.0
         inputs, fast_until = None, 0.0
         while True:
@@ -1315,6 +1811,9 @@ class Bridge:
                     if not seen:
                         print("No apareció el Wiimote; saliendo")
                     return
+            if now - last_learn >= INPUT_CHECK:
+                last_learn = now
+                self.check_learning()
             if self.state_dirty:
                 self.write_state()
             watch_fd = self.kb.watch_fd()
