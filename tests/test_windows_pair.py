@@ -222,5 +222,76 @@ class Emparejar(unittest.TestCase):
         self.assertEqual(wp.emparejar(api), {"A6:A5:A4:A3:A2:A1", "B6:B5:B4:B3:B2:B1"})
 
 
+class MandoFalso:
+    """Se comporta como MandoHid: guarda lo escrito y entrega los reportes de la lista."""
+
+    def __init__(self, *reportes, acepta=True):
+        self.reportes, self.acepta, self.escritos = list(reportes), acepta, []
+
+    def escribir(self, reporte):
+        self.escritos.append(bytes(reporte))
+        return "WriteFile" if self.acepta else None
+
+    def leer(self, _ms):
+        return self.reportes.pop(0) if self.reportes else None
+
+
+class Hid(unittest.TestCase):
+    @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "tamaños de 64 bits")
+    def test_estructuras_miden_lo_mismo_que_en_windows(self):
+        self.assertEqual(ctypes.sizeof(wp.SpDeviceInterfaceData), 32)
+        self.assertEqual(ctypes.sizeof(wp.HiddAttributes), 12)
+        self.assertEqual(ctypes.sizeof(wp.HidpCaps), 64)
+        self.assertEqual(ctypes.sizeof(wp.Overlapped), 32)
+
+    def test_botones(self):
+        self.assertEqual(wp.botones(bytes((0x30, 0x00, 0x00))), [])
+        self.assertEqual(wp.botones(bytes((0x30, 0x08, 0x08))), ["Arriba", "A"])
+        self.assertEqual(wp.botones(bytes((0x31, 0x10, 0x93, 0, 0, 0))), ["1", "2", "+", "-", "Home"])
+        self.assertIsNone(wp.botones(bytes((0x3D, 0xFF, 0xFF))))  # solo extensión
+        self.assertIsNone(wp.botones(bytes((0x21,))))
+
+    def test_pila(self):
+        self.assertEqual(wp.pila(bytes((0x20, 0, 0, 0, 0, 0, 0xC8))), 100)
+        self.assertEqual(wp.pila(bytes((0x20, 0, 0, 0, 0, 0, 0x64))), 50)
+        self.assertIsNone(wp.pila(bytes((0x30, 0, 0))))
+
+    def test_probar_enciende_el_led_y_muestra_cambios(self):
+        mando = MandoFalso(bytes((0x20, 0, 0, 0, 0, 0, 0xC8)), bytes((0x30, 0, 0x08)),
+                           bytes((0x30, 0, 0x08)), bytes((0x30, 0, 0)))
+        salida = io.StringIO()
+        self.assertTrue(wp.probar(mando, duracion=0.05, salida=salida))
+        texto = salida.getvalue()
+        self.assertEqual(mando.escritos[:3], [wp.LED_1, wp.MODO_BOTONES, wp.PEDIR_ESTADO])
+        self.assertIn("Pila: 100 %", texto)
+        self.assertEqual(texto.count("Botones: A"), 1)  # el repetido no se vuelve a mostrar
+        self.assertIn("Botones: (ninguno)", texto)
+        self.assertEqual(mando.escritos.count(wp.MODO_BOTONES), 2)  # repetido tras el estado
+
+    def test_probar_avisa_si_no_responde(self):
+        mando = MandoFalso(acepta=False)
+        self.assertFalse(wp.probar(mando, duracion=0.05, salida=io.StringIO()))
+        self.assertEqual(mando.escritos, [wp.LED_1])
+
+    def test_escribir_rellena_y_recuerda_el_metodo_que_sirve(self):
+        class Kernel:
+            def CreateEventW(self, *_): return 1
+            def WriteFile(self, *_): return 0  # falla sin IO_PENDING
+            def CloseHandle(self, _): return 1
+
+        class HidFalso:
+            def __init__(self): self.enviados = []
+            def HidD_SetOutputReport(self, _h, datos, largo):
+                self.enviados.append(datos.raw[:largo])
+                return 1
+
+        hid = HidFalso()
+        mando = wp.MandoHid(hid, Kernel(), 5, 22, 22)
+        self.assertEqual(mando.escribir(wp.LED_1), "HidD_SetOutputReport")
+        self.assertEqual(hid.enviados, [wp.LED_1 + bytes(20)])
+        mando._write_file = lambda _d: self.fail("ya sabía que WriteFile no sirve")
+        self.assertEqual(mando.escribir(wp.MODO_BOTONES), "HidD_SetOutputReport")
+
+
 if __name__ == "__main__":
     unittest.main(buffer=True)

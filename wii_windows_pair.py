@@ -10,6 +10,7 @@ deja teclearlos, pero su API sí los acepta. Sigue los mismos pasos que Dolphin
     python wii_windows_pair.py           # botón rojo SYNC: queda emparejado para siempre
     python wii_windows_pair.py --rapido  # 1+2: sin PIN, pero hay que repetirlo cada vez
     python wii_windows_pair.py --olvidar # quita los Wiimotes guardados en Windows
+    python wii_windows_pair.py --probar  # enciende el LED 1 y muestra los botones que pulsas
 """
 import argparse
 import ctypes
@@ -267,14 +268,268 @@ def conectados(api):
     return sorted(mac(dev.Address) for _, _, dev in wiimotes(api, 0) if dev.fConnected)
 
 
+# --- Leer el Wiimote ya emparejado, por HID (como Dolphin en IOWin.cpp) ---
+
+NINTENDO = 0x057E
+PRODUCTOS = (0x0306, 0x0330)  # RVL-CNT-01 y RVL-CNT-01-TR
+LARGO_REPORTE = 22  # lo que Windows suele pedir para el Wiimote si HidP_GetCaps no responde
+# Bits de los dos bytes de botones que traen los reportes 0x20-0x3F (salvo 0x3D)
+BOTONES = (
+    (0, 0x08, "Arriba"), (0, 0x04, "Abajo"), (0, 0x01, "Izquierda"), (0, 0x02, "Derecha"),
+    (1, 0x08, "A"), (1, 0x04, "B"), (1, 0x02, "1"), (1, 0x01, "2"),
+    (0, 0x10, "+"), (1, 0x10, "-"), (1, 0x80, "Home"),
+)
+LED_1 = bytes((0x11, 0x10))
+MODO_BOTONES = bytes((0x12, 0x00, 0x30))  # solo botones, sin acelerómetro: gasta menos pila
+PEDIR_ESTADO = bytes((0x15, 0x00))
+PILA_LLENA = 0xC8
+
+
+def botones(reporte):
+    """Nombres de los botones pulsados, o None si el reporte no trae botones."""
+    if len(reporte) < 3 or not 0x20 <= reporte[0] <= 0x3F or reporte[0] == 0x3D:
+        return None
+    return [nombre for byte, bit, nombre in BOTONES if reporte[1 + byte] & bit]
+
+
+def pila(reporte):
+    """Porcentaje de pila de un reporte de estado (0x20), o None."""
+    if len(reporte) < 7 or reporte[0] != 0x20:
+        return None
+    return min(100, reporte[6] * 100 // PILA_LLENA)
+
+
+def probar(mando, duracion=None, salida=sys.stdout):
+    """Enciende el LED 1 y muestra los botones hasta Ctrl+C. Devuelve False si el mando no responde."""
+    metodo = mando.escribir(LED_1)
+    if not metodo:
+        return False
+    print(f"LED 1 encendido (escritura con {metodo}). Pulsa botones; Ctrl+C para salir.", file=salida, flush=True)
+    mando.escribir(MODO_BOTONES)
+    mando.escribir(PEDIR_ESTADO)
+    anteriores = None
+    fin = None if duracion is None else time.monotonic() + duracion
+    try:
+        while fin is None or time.monotonic() < fin:
+            reporte = mando.leer(100)
+            if not reporte:
+                continue
+            if (nivel := pila(reporte)) is not None:
+                print(f"Pila: {nivel} %", file=salida, flush=True)
+                mando.escribir(MODO_BOTONES)  # tras un reporte de estado hay que repetir el modo
+            pulsados = botones(reporte)
+            if pulsados is not None and pulsados != anteriores:
+                print("Botones: " + (" ".join(pulsados) or "(ninguno)"), file=salida, flush=True)
+                anteriores = pulsados
+    except KeyboardInterrupt:
+        pass
+    return True
+
+
+class SpDeviceInterfaceData(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("InterfaceClassGuid", Guid),
+                ("Flags", ctypes.c_uint32), ("Reserved", ctypes.c_size_t)]
+
+
+class HiddAttributes(ctypes.Structure):
+    _fields_ = [("Size", ctypes.c_uint32), ("VendorID", ctypes.c_uint16),
+                ("ProductID", ctypes.c_uint16), ("VersionNumber", ctypes.c_uint16)]
+
+
+class HidpCaps(ctypes.Structure):
+    _fields_ = [("Usage", ctypes.c_uint16), ("UsagePage", ctypes.c_uint16),
+                ("InputReportByteLength", ctypes.c_uint16), ("OutputReportByteLength", ctypes.c_uint16),
+                ("FeatureReportByteLength", ctypes.c_uint16), ("resto", ctypes.c_uint16 * 27)]
+
+
+class Overlapped(ctypes.Structure):
+    _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                ("Offset", ctypes.c_uint32), ("OffsetHigh", ctypes.c_uint32), ("hEvent", ctypes.c_void_p)]
+
+
+INVALID_HANDLE = ctypes.c_void_p(-1).value
+ERROR_IO_PENDING = 997
+WAIT_OBJECT_0 = 0
+HIDP_STATUS_SUCCESS = 0x00110000
+
+
+def cargar_hid():
+    """hid.dll, setupapi.dll y kernel32.dll con sus tipos. Solo existe en Windows."""
+    h, p, b, d = ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_uint32
+    dlls = {n: ctypes.WinDLL(n, use_last_error=True) for n in ("hid", "setupapi", "kernel32")}
+    for dll, nombre, res, args in (
+        ("hid", "HidD_GetHidGuid", None, [p]),
+        ("hid", "HidD_GetAttributes", ctypes.c_ubyte, [h, p]),
+        ("hid", "HidD_GetPreparsedData", ctypes.c_ubyte, [h, p]),
+        ("hid", "HidD_FreePreparsedData", ctypes.c_ubyte, [p]),
+        ("hid", "HidP_GetCaps", ctypes.c_int32, [p, p]),
+        ("hid", "HidD_SetOutputReport", ctypes.c_ubyte, [h, p, d]),
+        ("setupapi", "SetupDiGetClassDevsW", h, [p, ctypes.c_wchar_p, h, d]),
+        ("setupapi", "SetupDiEnumDeviceInterfaces", b, [h, p, p, d, p]),
+        ("setupapi", "SetupDiGetDeviceInterfaceDetailW", b, [h, p, p, d, p, p]),
+        ("setupapi", "SetupDiDestroyDeviceInfoList", b, [h]),
+        ("kernel32", "CreateFileW", h, [ctypes.c_wchar_p, d, d, p, d, d, h]),
+        ("kernel32", "CreateEventW", h, [p, b, b, ctypes.c_wchar_p]),
+        ("kernel32", "ReadFile", b, [h, p, d, p, p]),
+        ("kernel32", "WriteFile", b, [h, p, d, p, p]),
+        ("kernel32", "GetOverlappedResult", b, [h, p, p, b]),
+        ("kernel32", "WaitForSingleObject", d, [h, d]),
+        ("kernel32", "CancelIo", b, [h]),
+        ("kernel32", "CloseHandle", b, [h]),
+    ):
+        fn = getattr(dlls[dll], nombre)
+        fn.restype, fn.argtypes = res, args
+    return dlls["hid"], dlls["setupapi"], dlls["kernel32"]
+
+
+def rutas_hid(hid, setupapi):
+    """Ruta de cada dispositivo HID presente."""
+    guid = Guid()
+    hid.HidD_GetHidGuid(ctypes.byref(guid))
+    lista = setupapi.SetupDiGetClassDevsW(ctypes.byref(guid), None, None, 0x02 | 0x10)  # PRESENT | INTERFACE
+    if lista in (None, INVALID_HANDLE):
+        return
+    try:
+        indice = 0
+        while True:
+            datos = SpDeviceInterfaceData(cbSize=ctypes.sizeof(SpDeviceInterfaceData))
+            if not setupapi.SetupDiEnumDeviceInterfaces(lista, None, ctypes.byref(guid), indice, ctypes.byref(datos)):
+                break
+            indice += 1
+            largo = ctypes.c_uint32()
+            setupapi.SetupDiGetDeviceInterfaceDetailW(lista, ctypes.byref(datos), None, 0, ctypes.byref(largo), None)
+            detalle = ctypes.create_string_buffer(largo.value + 2)
+            # cbSize es el de la estructura con un solo WCHAR: 8 en 64 bits, 6 en 32
+            ctypes.c_uint32.from_buffer(detalle).value = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            if setupapi.SetupDiGetDeviceInterfaceDetailW(
+                    lista, ctypes.byref(datos), detalle, largo, None, None):
+                yield ctypes.wstring_at(ctypes.addressof(detalle) + 4)
+    finally:
+        setupapi.SetupDiDestroyDeviceInfoList(lista)
+
+
+class MandoHid:
+    """Un Wiimote abierto por HID con E/S superpuesta, para poder salir con Ctrl+C."""
+
+    def __init__(self, hid, kernel32, handle, largo_salida, largo_entrada):
+        self.hid, self.k, self.handle = hid, kernel32, handle
+        self.largo_salida = largo_salida or LARGO_REPORTE
+        self.largo_entrada = largo_entrada or LARGO_REPORTE
+        self.metodo = None
+        self.lectura = Overlapped(hEvent=kernel32.CreateEventW(None, True, False, None))
+        self.buffer = ctypes.create_string_buffer(self.largo_entrada)
+        self.pendiente = False
+
+    def _esperar(self, ov, ms):
+        """True si la operación terminó; deja en ov.InternalHigh los bytes transferidos."""
+        if self.k.WaitForSingleObject(ov.hEvent, ms) != WAIT_OBJECT_0:
+            return False
+        hechos = ctypes.c_uint32()
+        return bool(self.k.GetOverlappedResult(self.handle, ctypes.byref(ov), ctypes.byref(hechos), False))
+
+    def _write_file(self, datos):
+        ov = Overlapped(hEvent=self.k.CreateEventW(None, True, False, None))
+        try:
+            if self.k.WriteFile(self.handle, datos, len(datos), None, ctypes.byref(ov)):
+                return True
+            if ultimo_error() != ERROR_IO_PENDING:
+                return False
+            if self._esperar(ov, 1000):
+                return True
+            self.k.CancelIo(self.handle)
+            self.k.WaitForSingleObject(ov.hEvent, 1000)
+            return False
+        finally:
+            self.k.CloseHandle(ov.hEvent)
+
+    def _set_output_report(self, datos):
+        return bool(self.hid.HidD_SetOutputReport(self.handle, datos, len(datos)))
+
+    def escribir(self, reporte):
+        """Devuelve el nombre del método que funcionó, o None. Recuerda el primero que sirvió."""
+        datos = ctypes.create_string_buffer(bytes(reporte).ljust(self.largo_salida, b"\0"), self.largo_salida)
+        metodos = {"WriteFile": self._write_file, "HidD_SetOutputReport": self._set_output_report}
+        orden = [self.metodo] if self.metodo else list(metodos)
+        for nombre in orden:
+            if metodos[nombre](datos):
+                self.metodo = nombre
+                return nombre
+        return None
+
+    def leer(self, ms):
+        """Un reporte de entrada (con su ID delante), o None si no llegó nada a tiempo."""
+        if not self.pendiente:
+            if self.k.ReadFile(self.handle, self.buffer, self.largo_entrada, None, ctypes.byref(self.lectura)):
+                return self.buffer.raw[:self.lectura.InternalHigh]
+            error = ultimo_error()
+            if error != ERROR_IO_PENDING:
+                raise OSError(error, f"el Wiimote dejó de responder (error {error})")
+            self.pendiente = True
+        if not self._esperar(self.lectura, ms):
+            return None
+        self.pendiente = False
+        return self.buffer.raw[:self.lectura.InternalHigh]
+
+    def cerrar(self):
+        if self.pendiente:
+            self.k.CancelIo(self.handle)
+            self.k.WaitForSingleObject(self.lectura.hEvent, 1000)
+        self.k.CloseHandle(self.lectura.hEvent)
+        self.k.CloseHandle(self.handle)
+
+
+def abrir_wiimotes(hid, setupapi, kernel32):
+    """Cada Wiimote que Windows tiene como HID, ya abierto, como (ruta, MandoHid)."""
+    for ruta in rutas_hid(hid, setupapi):
+        handle = kernel32.CreateFileW(ruta, 0xC0000000, 0x3, None, 3, 0x40000000, None)  # R/W, compartido, OVERLAPPED
+        if handle in (None, INVALID_HANDLE):
+            continue
+        attrs = HiddAttributes(Size=ctypes.sizeof(HiddAttributes))
+        if not hid.HidD_GetAttributes(handle, ctypes.byref(attrs)) or \
+                attrs.VendorID != NINTENDO or attrs.ProductID not in PRODUCTOS:
+            kernel32.CloseHandle(handle)
+            continue
+        caps = HidpCaps()
+        datos = ctypes.c_void_p()
+        if hid.HidD_GetPreparsedData(handle, ctypes.byref(datos)):
+            if hid.HidP_GetCaps(datos, ctypes.byref(caps)) != HIDP_STATUS_SUCCESS:
+                caps = HidpCaps()
+            hid.HidD_FreePreparsedData(datos)
+        yield ruta, MandoHid(hid, kernel32, handle, caps.OutputReportByteLength, caps.InputReportByteLength)
+
+
+def probar_en_windows(parser):
+    hid, setupapi, kernel32 = cargar_hid()
+    vistos = 0
+    for ruta, mando in abrir_wiimotes(hid, setupapi, kernel32):
+        vistos += 1
+        print(f"Wiimote HID: {ruta}")
+        try:
+            if probar(mando):
+                return
+            print("No acepta reportes: probablemente está dormido.", file=sys.stderr)
+        except OSError as e:
+            parser.exit(1, f"{e}\n")
+        finally:
+            mando.cerrar()
+    if vistos:
+        parser.exit(1, "Pulsa cualquier botón del Wiimote para que se conecte y reinténtalo.\n")
+    parser.exit(1, "Windows no tiene ningún Wiimote conectado. Empareja primero y pulsa un botón.\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Empareja Wiimotes en Windows sin escribir ningún PIN")
     parser.add_argument("--rapido", action="store_true", help="usar 1+2 en vez del botón rojo SYNC")
     parser.add_argument("--olvidar", action="store_true", help="quitar de Windows los Wiimotes guardados")
     parser.add_argument("--diagnostico", action="store_true", help="mostrar lo que ve Windows, sin emparejar")
+    parser.add_argument("--probar", action="store_true",
+                        help="encender el LED 1 y mostrar los botones del Wiimote ya emparejado")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.exit(1, "Esto solo funciona en Windows.\n")
+    if args.probar:
+        probar_en_windows(parser)
+        return
 
     api = cargar_api()
     if not next(radios(api), None):
