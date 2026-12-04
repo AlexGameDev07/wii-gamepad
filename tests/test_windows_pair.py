@@ -48,6 +48,9 @@ class ApiFalsa:
         self.abiertos = 0
         self.pendientes = []
         self.fallos_pin = 0  # cuántas veces responde error 31 antes de aceptar el PIN
+        self.callback = None
+        self.respuestas = []
+        self.con_ex = True  # False: un Windows sin la forma Ex
 
     def BluetoothFindFirstRadio(self, _params, radio):
         radio._obj.value = 1
@@ -103,6 +106,42 @@ class ApiFalsa:
         self._buscar(dev._obj.Address).autenticado = True
         return wp.ERROR_SUCCESS
 
+    def __getattr__(self, nombre):
+        if nombre.endswith("Ex") and not self.__dict__.get("con_ex", True):
+            raise AttributeError(nombre)
+        return object.__getattribute__(self, "_" + nombre)
+
+    def _BluetoothRegisterForAuthenticationEx(self, dev, registro, callback, _param):
+        self.callback = callback
+        registro._obj.value = 300
+        return wp.ERROR_SUCCESS
+
+    def BluetoothUnregisterAuthentication(self, registro):
+        self.callback = None
+        return 1
+
+    def _BluetoothAuthenticateDeviceEx(self, _ventana, _radio, dev, _oob, mitm):
+        assert mitm == 0 and self.callback is not None
+        params = wp.AuthCallbackParams(authenticationMethod=wp.AUTH_LEGACY)
+        ctypes.memmove(ctypes.byref(params.deviceInfo), ctypes.byref(dev._obj), ctypes.sizeof(wp.DeviceInfo))
+        self.callback(None, ctypes.pointer(params))
+        r = self.respuestas[-1]
+        pin = tuple(r.datos.pinInfo.pin[:r.datos.pinInfo.pinLength])
+        self.pines.append(pin)
+        if self.fallos_pin:
+            self.fallos_pin -= 1
+            return 31
+        if pin != PC or r.authMethod != wp.AUTH_LEGACY or r.bthAddressRemote.ull != dev._obj.Address.ull:
+            return 1244
+        self._buscar(dev._obj.Address).autenticado = True
+        return wp.ERROR_SUCCESS
+
+    def _BluetoothSendAuthenticationResponseEx(self, _radio, respuesta):
+        copia = wp.AuthResponse()
+        ctypes.memmove(ctypes.byref(copia), ctypes.byref(respuesta._obj), ctypes.sizeof(copia))
+        self.respuestas.append(copia)
+        return wp.ERROR_SUCCESS
+
     def BluetoothEnumerateInstalledServices(self, _radio, _dev, servicios, _guids):
         servicios._obj.value = 1
         return wp.ERROR_SUCCESS
@@ -123,6 +162,10 @@ class Estructuras(unittest.TestCase):
         self.assertEqual(ctypes.sizeof(wp.DeviceSearchParams), 40)
         self.assertEqual(ctypes.sizeof(wp.FindRadioParams), 4)
         self.assertEqual(ctypes.sizeof(wp.Guid), 16)
+        self.assertEqual(ctypes.sizeof(wp.AuthResponse), 48)  # BLUETOOTH_AUTHENTICATE_RESPONSE
+        self.assertEqual(ctypes.sizeof(wp.AuthCallbackParams), 576)
+        self.assertEqual(wp.AuthResponse.datos.offset, 12)
+        self.assertEqual(wp.AuthResponse.negativeResponse.offset, 44)
 
 
 class Pin(unittest.TestCase):
@@ -238,10 +281,33 @@ class Emparejar(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(wp.emparejar(api, sin_pin=sin_pin), {"A6:A5:A4:A3:A2:A1"})
-        self.assertEqual(len(api.pines), wp.INTENTOS_PIN)
+        self.assertEqual(len(api.pines), 2 * wp.INTENTOS_PIN)  # Ex y la antigua en cada intento
         self.assertEqual(sin_pin, {"A6:A5:A4:A3:A2:A1"})
         self.assertIn("sin PIN", err.getvalue())
         self.assertIn("conectado, sin PIN", wp.estado(api)[0])
+
+    def test_forma_ex_manda_el_pin_en_bytes(self):
+        api = ApiFalsa(Dispositivo())
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida):
+            self.assertEqual(wp.emparejar(api), {"A6:A5:A4:A3:A2:A1"})
+        self.assertEqual(api.pines, [PC])  # solo la forma Ex: no hizo falta la antigua
+        self.assertEqual(api.respuestas[0].datos.pinInfo.pinLength, 6)
+        self.assertIn("PIN aceptado", salida.getvalue())
+
+    def test_si_falla_ex_prueba_la_antigua(self):
+        api = ApiFalsa(Dispositivo())
+        api.fallos_pin = 1  # falla la Ex, entra la antigua en el mismo intento
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(wp.emparejar(api), {"A6:A5:A4:A3:A2:A1"})
+        self.assertEqual(len(api.pines), 2)
+
+    def test_windows_sin_forma_ex(self):
+        api = ApiFalsa(Dispositivo())
+        api.con_ex = False
+        self.assertEqual(wp.emparejar(api), {"A6:A5:A4:A3:A2:A1"})
+        self.assertEqual(api.respuestas, [])
+        self.assertEqual(api.pines, [PC])
 
     def test_varios_wiimotes(self):
         otro = (0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6)

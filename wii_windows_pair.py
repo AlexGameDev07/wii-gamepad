@@ -92,6 +92,42 @@ class Guid(ctypes.Structure):
     ]
 
 
+class AuthCallbackParams(ctypes.Structure):
+    """BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS: lo que Windows pasa al pedir el PIN."""
+    _fields_ = [
+        ("deviceInfo", DeviceInfo),
+        ("authenticationMethod", ctypes.c_uint32),
+        ("ioCapability", ctypes.c_uint32),
+        ("authenticationRequirements", ctypes.c_uint32),
+        ("valor", ctypes.c_uint32),  # Numeric_Value / Passkey
+    ]
+
+
+class PinInfo(ctypes.Structure):
+    _fields_ = [("pin", ctypes.c_uint8 * 16), ("pinLength", ctypes.c_uint8)]
+
+
+class RespuestaDatos(ctypes.Union):
+    _fields_ = [("pinInfo", PinInfo), ("oob", ctypes.c_uint8 * 32), ("numero", ctypes.c_uint32)]
+
+
+class AuthResponse(ctypes.Structure):
+    """BLUETOOTH_AUTHENTICATE_RESPONSE."""
+    _fields_ = [
+        ("bthAddressRemote", BluetoothAddress),
+        ("authMethod", ctypes.c_uint32),
+        ("datos", RespuestaDatos),
+        ("negativeResponse", ctypes.c_uint8),
+    ]
+
+
+AUTH_LEGACY = 1  # BLUETOOTH_AUTHENTICATION_METHOD_LEGACY: PIN de toda la vida, el del Wiimote
+METODOS = {1: "PIN", 2: "OOB", 3: "comparación numérica", 4: "aviso de clave", 5: "clave"}
+# BOOL CALLBACK (LPVOID, PBLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS); CFUNCTYPE fuera de Windows (pruebas)
+AuthCallback = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+    ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(AuthCallbackParams))
+
+
 HID_SERVICE = Guid(0x00001124, 0x0000, 0x1000, (ctypes.c_uint8 * 8)(0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB))
 
 
@@ -114,6 +150,18 @@ def cargar_api():
         ("BluetoothSetServiceState", ctypes.c_uint32, [h, p, p, ctypes.c_uint32]),
     ):
         fn = getattr(api, nombre)
+        fn.restype, fn.argtypes = res, args
+    # La forma «Ex»: Windows nos pide el PIN por un callback y le contestamos con bytes crudos.
+    for nombre, res, args in (
+        ("BluetoothRegisterForAuthenticationEx", ctypes.c_uint32, [p, p, AuthCallback, p]),
+        ("BluetoothUnregisterAuthentication", ctypes.c_int32, [h]),
+        ("BluetoothAuthenticateDeviceEx", ctypes.c_uint32, [h, h, p, p, ctypes.c_uint32]),
+        ("BluetoothSendAuthenticationResponseEx", ctypes.c_uint32, [h, p]),
+    ):
+        try:
+            fn = getattr(api, nombre)
+        except AttributeError:
+            continue  # Windows muy viejo: queda la forma antigua
         fn.restype, fn.argtypes = res, args
     return api
 
@@ -229,13 +277,63 @@ def quitar_inservibles(api):
     return quitar(api, lambda d: d.fRemembered and not d.fConnected and not d.fAuthenticated)
 
 
-def autenticar(api, radio, radio_info, dev):
-    """Con el botón SYNC el Wiimote espera la dirección del PC como PIN."""
-    pin = clave(radio_info.address)
-    res = api.BluetoothAuthenticateDevice(None, radio, ctypes.byref(dev), pin, len(pin))
+def autenticar_ex(api, radio, radio_info, dev):
+    """Empareja respondiendo nosotros a la petición de PIN, con los 6 bytes tal cual.
+
+    BluetoothAuthenticateDevice recibe el PIN como texto (WCHAR) y en algunas PCs falla
+    siempre con el error 31; aquí el PIN va como bytes en BLUETOOTH_PIN_INFO.
+    Devuelve (resultado, texto para el diagnóstico)."""
+    if not hasattr(api, "BluetoothAuthenticateDeviceEx"):
+        return None, "sin forma Ex"
+    pin = bytes(radio_info.address.rgBytes)
+    visto = {}
+
+    def responder(_param, params):
+        p = params.contents
+        visto["metodo"] = p.authenticationMethod
+        r = AuthResponse()
+        r.bthAddressRemote.ull = p.deviceInfo.Address.ull
+        r.authMethod = p.authenticationMethod
+        if p.authenticationMethod == AUTH_LEGACY:
+            r.datos.pinInfo.pin[:len(pin)] = pin
+            r.datos.pinInfo.pinLength = len(pin)
+        else:  # no debería pasar con un Wiimote; se acepta lo que proponga Windows
+            r.datos.numero = p.valor
+        visto["respuesta"] = api.BluetoothSendAuthenticationResponseEx(radio, ctypes.byref(r))
+        return 1
+
+    callback = AuthCallback(responder)  # hay que guardarlo vivo mientras dure
+    registro = ctypes.c_void_p()
+    res = api.BluetoothRegisterForAuthenticationEx(ctypes.byref(dev), ctypes.byref(registro), callback, None)
     if res != ERROR_SUCCESS:
-        print(f"{mac(dev.Address)}: no aceptó el PIN (error {res})", file=sys.stderr)
+        return res, f"no se pudo registrar (error {res})"
+    try:
+        res = api.BluetoothAuthenticateDeviceEx(None, radio, ctypes.byref(dev), None, 0)  # sin MITM
+    finally:
+        api.BluetoothUnregisterAuthentication(registro)
+    if "metodo" not in visto:
+        detalle = "Windows no pidió el PIN"
+    else:
+        detalle = (f"pidió {METODOS.get(visto['metodo'], visto['metodo'])}, "
+                   f"respuesta {visto.get('respuesta')}")
+    return res, detalle
+
+
+def autenticar(api, radio, radio_info, dev):
+    """Con el botón SYNC el Wiimote espera la dirección del PC como PIN. Primero con la
+    forma Ex (PIN en bytes); si falla, con la antigua (la de Dolphin)."""
+    res_ex, detalle = autenticar_ex(api, radio, radio_info, dev)
+    if res_ex == ERROR_SUCCESS:
+        res = ERROR_SUCCESS
+    else:
+        pin = clave(radio_info.address)
+        res = api.BluetoothAuthenticateDevice(None, radio, ctypes.byref(dev), pin, len(pin))
+    if res != ERROR_SUCCESS:
+        print(f"{mac(dev.Address)}: no aceptó el PIN (error {res}; Ex: error {res_ex}, {detalle})",
+              file=sys.stderr)
         return False
+    if res_ex == ERROR_SUCCESS:
+        print(f"{mac(dev.Address)}: PIN aceptado ({detalle})")
     # Sin esto el Wiimote no recuerda el emparejamiento.
     servicios = ctypes.c_uint32()
     api.BluetoothEnumerateInstalledServices(radio, ctypes.byref(dev), ctypes.byref(servicios), None)
@@ -633,6 +731,9 @@ def main():
         diagnostico(api)
         return
 
+    for _, info in radios(api):
+        altos = sum(b > 0x7F for b in info.address.rgBytes)
+        print(f"Adaptador {mac(info.address)} ({altos} bytes > 0x7F en el PIN)")
     print("Pulsa 1+2 en el Wiimote..." if args.rapido
           else "Pulsa el botón rojo SYNC, bajo la tapa de las pilas...")
     sin_pin = set()
