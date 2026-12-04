@@ -10,6 +10,7 @@ deja teclearlos, pero su API sí los acepta. Sigue los mismos pasos que Dolphin
     python wii_windows_pair.py           # botón rojo SYNC: queda emparejado para siempre
     python wii_windows_pair.py --rapido  # 1+2: sin PIN, pero hay que repetirlo cada vez
     python wii_windows_pair.py --olvidar # quita los Wiimotes guardados en Windows
+    python wii_windows_pair.py --estado  # cuáles conoce Windows, conectados y con PIN o no
     python wii_windows_pair.py --probar  # enciende el LED 1 y muestra los botones que pulsas
     python wii_windows_pair.py --xbox    # y además los manda a un mando de Xbox virtual
 """
@@ -25,6 +26,7 @@ ERROR_MORE_DATA = 234
 INQUIRY = 3  # en unidades de 1,28 s
 RONDAS = 8  # unos 30 s: da tiempo a abrir la tapa y cubre el parpadeo de SYNC entero
 RONDAS_MINIMAS = 3  # Windows rara vez lo consigue a la primera
+INTENTOS_PIN = 3  # el PIN suele fallar la primera vez (error 31) y entrar en la siguiente
 NOMBRES = ("Nintendo RVL-CNT", "Nintendo RVL-WBC")  # Wiimote y Balance Board
 CLASES = (0x002504, 0x000508)  # RVL-CNT-01 y RVL-CNT-01-TR, por si Windows no resuelve el nombre
 
@@ -236,33 +238,52 @@ def autenticar(api, radio, radio_info, dev):
         return False
     # Sin esto el Wiimote no recuerda el emparejamiento.
     servicios = ctypes.c_uint32()
-    res = api.BluetoothEnumerateInstalledServices(radio, ctypes.byref(dev), ctypes.byref(servicios), None)
-    return res in (ERROR_SUCCESS, ERROR_MORE_DATA)
+    api.BluetoothEnumerateInstalledServices(radio, ctypes.byref(dev), ctypes.byref(servicios), None)
+    return True
 
 
-def emparejar(api, con_pin=True, rondas=RONDAS):
+def emparejar(api, con_pin=True, rondas=RONDAS, sin_pin=None):
     """Busca Wiimotes y activa su servicio HID. Devuelve las MAC emparejadas.
 
     Con 1+2 no hay PIN: basta con activar el servicio. Usar el método equivocado hace
-    que Windows lo desconecte al instante."""
+    que Windows lo desconecte al instante. Con SYNC, si el PIN falla se reintenta en las
+    rondas siguientes; si no entra en INTENTOS_PIN, se conecta sin PIN (funciona, pero
+    Windows no lo recuerda) y su MAC se añade a sin_pin."""
     quitar_inservibles(api)
     emparejados = set()
+    fallos = {}
+    sin_pin = set() if sin_pin is None else sin_pin
     for ronda in range(rondas):
         print(f"Buscando... ({ronda + 1}/{rondas})", flush=True)
         for radio, radio_info, dev in wiimotes(api, INQUIRY):
-            if dev.fConnected:
+            direccion = mac(dev.Address)
+            if dev.fConnected or direccion in emparejados:
                 continue
-            if con_pin and not dev.fAuthenticated:
-                autenticar(api, radio, radio_info, dev)
+            if con_pin and not dev.fAuthenticated and not autenticar(api, radio, radio_info, dev):
+                fallos[direccion] = fallos.get(direccion, 0) + 1
+                if fallos[direccion] < INTENTOS_PIN and ronda + 1 < rondas:
+                    continue  # que lo reintente mientras sigue parpadeando
+                print(f"{direccion}: se conecta sin PIN; Windows no lo recordará", file=sys.stderr)
+                sin_pin.add(direccion)
             res = api.BluetoothSetServiceState(
                 radio, ctypes.byref(dev), ctypes.byref(HID_SERVICE), BLUETOOTH_SERVICE_ENABLE)
             if res == ERROR_SUCCESS:
-                emparejados.add(mac(dev.Address))
+                emparejados.add(direccion)
             else:
-                print(f"{mac(dev.Address)}: no se pudo activar el HID (error {res})", file=sys.stderr)
-        if emparejados and ronda + 1 >= RONDAS_MINIMAS:
+                sin_pin.discard(direccion)
+                print(f"{direccion}: no se pudo activar el HID (error {res})", file=sys.stderr)
+        pendientes = set(fallos) - emparejados
+        if emparejados and not pendientes and ronda + 1 >= RONDAS_MINIMAS:
             break
     return emparejados
+
+
+def estado(api):
+    """Una línea por cada Wiimote que Windows conoce: si está conectado y si quedó con PIN."""
+    return [f"  {mac(d.Address)} {nombre_de(d) or '(sin nombre)'}: "
+            f"{'conectado' if d.fConnected else 'desconectado'}, "
+            f"{'emparejado con PIN' if d.fAuthenticated else 'sin PIN'}"
+            for _, _, d in wiimotes(api, 0)]
 
 
 def conectados(api):
@@ -585,6 +606,7 @@ def main():
     parser = argparse.ArgumentParser(description="Empareja Wiimotes en Windows sin escribir ningún PIN")
     parser.add_argument("--rapido", action="store_true", help="usar 1+2 en vez del botón rojo SYNC")
     parser.add_argument("--olvidar", action="store_true", help="quitar de Windows los Wiimotes guardados")
+    parser.add_argument("--estado", action="store_true", help="mostrar los Wiimotes que conoce Windows y salir")
     parser.add_argument("--diagnostico", action="store_true", help="mostrar lo que ve Windows, sin emparejar")
     parser.add_argument("--probar", action="store_true",
                         help="encender el LED 1 y mostrar los botones del Wiimote ya emparejado")
@@ -603,6 +625,9 @@ def main():
     if args.olvidar:
         print(f"Wiimotes olvidados: {quitar(api, lambda d: d.fRemembered)}")
         return
+    if args.estado:
+        print("\n".join(estado(api)) or "Windows no conoce ningún Wiimote")
+        return
     if args.diagnostico:
         print("Pulsa el botón rojo SYNC ahora...")
         diagnostico(api)
@@ -610,7 +635,8 @@ def main():
 
     print("Pulsa 1+2 en el Wiimote..." if args.rapido
           else "Pulsa el botón rojo SYNC, bajo la tapa de las pilas...")
-    emparejados = emparejar(api, con_pin=not args.rapido)
+    sin_pin = set()
+    emparejados = emparejar(api, con_pin=not args.rapido, sin_pin=sin_pin)
     if not emparejados:
         if ya := conectados(api):
             parser.exit(1, f"Windows ya lo da por conectado: {', '.join(ya)}. Prueba --olvidar y reinténtalo.\n")
@@ -619,9 +645,12 @@ def main():
     time.sleep(2)  # Windows tarda un poco en instalar el dispositivo HID
     activos = conectados(api)
     for direccion in sorted(emparejados):
-        print(f"{direccion}: {'conectado' if direccion in activos else 'emparejado, aún sin conectar'}")
-    if not args.rapido:
-        print("La próxima vez basta con pulsar cualquier botón.")
+        print(f"{direccion}: {'conectado' if direccion in activos else 'emparejado, aún sin conectar'}"
+              f"{' (sin PIN: la próxima vez habrá que repetir SYNC)' if direccion in sin_pin else ''}")
+    if not args.rapido and emparejados - sin_pin:
+        print("Con PIN, la próxima vez basta con pulsar cualquier botón.")
+    print("Wiimotes que conoce Windows:")
+    print("\n".join(estado(api)) or "  ninguno")
 
 
 if __name__ == "__main__":

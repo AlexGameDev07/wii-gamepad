@@ -47,6 +47,7 @@ class ApiFalsa:
         self.pines, self.habilitados, self.quitados, self.inquiries = [], [], [], []
         self.abiertos = 0
         self.pendientes = []
+        self.fallos_pin = 0  # cuántas veces responde error 31 antes de aceptar el PIN
 
     def BluetoothFindFirstRadio(self, _params, radio):
         radio._obj.value = 1
@@ -94,6 +95,9 @@ class ApiFalsa:
 
     def BluetoothAuthenticateDevice(self, _ventana, _radio, dev, pin, largo):
         self.pines.append(tuple(pin[:largo]))
+        if self.fallos_pin:
+            self.fallos_pin -= 1
+            return 31
         if tuple(pin[:largo]) != PC:
             return 1244
         self._buscar(dev._obj.Address).autenticado = True
@@ -215,6 +219,29 @@ class Emparejar(unittest.TestCase):
         self.assertIn("wiimote=False", salida.getvalue())
         self.assertEqual(api.inquiries, [0] + [wp.INQUIRY] * wp.RONDAS)
         self.assertEqual(api.pines + api.habilitados, [])
+
+    def test_reintenta_el_pin_antes_de_conectar(self):
+        api = ApiFalsa(Dispositivo())
+        api.fallos_pin = 1
+        sin_pin = set()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(wp.emparejar(api, sin_pin=sin_pin), {"A6:A5:A4:A3:A2:A1"})
+        self.assertEqual(len(api.pines), 2)
+        self.assertEqual(len(api.habilitados), 1)  # no lo conectó sin PIN tras el primer fallo
+        self.assertEqual(sin_pin, set())
+        self.assertIn("emparejado con PIN", wp.estado(api)[0])
+
+    def test_si_el_pin_nunca_entra_conecta_sin_pin_y_lo_dice(self):
+        api = ApiFalsa(Dispositivo())
+        api.fallos_pin = 99
+        sin_pin = set()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(wp.emparejar(api, sin_pin=sin_pin), {"A6:A5:A4:A3:A2:A1"})
+        self.assertEqual(len(api.pines), wp.INTENTOS_PIN)
+        self.assertEqual(sin_pin, {"A6:A5:A4:A3:A2:A1"})
+        self.assertIn("sin PIN", err.getvalue())
+        self.assertIn("conectado, sin PIN", wp.estado(api)[0])
 
     def test_varios_wiimotes(self):
         otro = (0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6)
