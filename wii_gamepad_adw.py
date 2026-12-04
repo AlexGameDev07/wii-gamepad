@@ -10,6 +10,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import gi
@@ -27,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wii_gamepad as wg  # noqa: E402
 import wii_mapper as wm  # noqa: E402
 import wii_news as wn  # noqa: E402
+import wii_pair  # noqa: E402
 
 APP_ID = "io.github.alexgamedev07.WiiGamepad"
 VERSION = wn.VERSION
@@ -580,8 +582,14 @@ class PlayerPage(Adw.NavigationPage):
         forget = group(None, None, button_row("Olvidar este Wiimote", "Olvidar", self.forget,
                                               "Borra su nombre y su perfil", "destructive-action"))
         self.forget_group = forget
+        repair = group("Emparejado", None,
+                       button_row("Volver a emparejar", "Reemparejar",
+                                  lambda: PairDialog(win, self.id).present(win), icon="bluetooth-active-symbolic",
+                                  subtitle="Si lo usaste en una Wii y ya no conecta con 1+2"))
+        repair.set_visible(":" in wiimote_id)
         settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, hexpand=True)
-        for g in (group("Wiimote", None, name_row), group("Perfil", None, profile_row, edit_row), self.actions, forget):
+        for g in (group("Wiimote", None, name_row), group("Perfil", None, profile_row, edit_row), self.actions,
+                  repair, forget):
             settings.append(g)
 
         columns = Gtk.Box(spacing=24)
@@ -1047,6 +1055,72 @@ class Preferences(Adw.PreferencesDialog):
         return page
 
 
+class PairDialog(Adw.Dialog):
+    """Empareja un Wiimote (o lo vuelve a emparejar) con bluetoothctl en otro hilo y va
+    mostrando qué hace. Cerrar el diálogo cancela la búsqueda."""
+
+    def __init__(self, win, mac=None):
+        super().__init__(title="Volver a emparejar" if mac else "Emparejar un Wiimote",
+                         content_width=420, can_close=True)
+        self.win, self.mac = win, mac
+        self.cancel = None  # el Event de la búsqueda en curso, o None si no hay
+        self.done = False
+        self.icon = Gtk.Image(icon_name="bluetooth-active-symbolic", pixel_size=64, css_classes=["news-icon"])
+        self.spinner = Gtk.Spinner(spinning=True, width_request=32, height_request=32, halign=Gtk.Align.CENTER)
+        self.status = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        self.help = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, css_classes=["caption", "dim-label"],
+                              label=("Úsalo cuando lo hayas usado en una Wii y ya no conecte con 1+2. "
+                                     "Se borra el emparejado viejo y se hace uno nuevo; "
+                                     "su nombre y su perfil se conservan." if mac else
+                                     "Ten el Wiimote a mano: hay que apretar su botón rojo SYNC."))
+        self.button = Gtk.Button(label="Empezar", halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
+        self.button.connect("clicked", lambda _b: self.start() if self.cancel is None and not self.done
+                            else self.close())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=12, margin_bottom=24,
+                      margin_start=24, margin_end=24)
+        for w in (self.icon, self.spinner, self.status, self.help, self.button):
+            box.append(w)
+        self.spinner.set_visible(False)
+        self.status.set_label(f"Wiimote {mac}" if mac else wii_pair.SYNC_HINT)
+        view = Adw.ToolbarView(content=box)
+        view.add_top_bar(Adw.HeaderBar())
+        self.set_child(view)
+        self.connect("closed", lambda _d: self.cancel and self.cancel.set())
+
+    def start(self):
+        self.cancel = threading.Event()
+        self.icon.set_visible(False)
+        self.spinner.set_visible(True)
+        self.help.set_label(wii_pair.SYNC_HINT if self.mac else "")
+        self.help.set_visible(bool(self.mac))
+        self.button.set_label("Cancelar")
+        self.button.remove_css_class("suggested-action")
+
+        def status(text):
+            GLib.idle_add(self.status.set_label, text)
+
+        def work(cancel):
+            ok, info = wii_pair.pair(self.mac, status=status, cancel=cancel)
+            GLib.idle_add(self.finish, ok, info, cancel)
+
+        threading.Thread(target=work, args=(self.cancel,), daemon=True).start()
+
+    def finish(self, ok, info, cancel):
+        if cancel.is_set():  # el diálogo ya se cerró
+            return
+        self.spinner.set_visible(False)
+        self.icon.set_visible(True)
+        self.icon.set_from_icon_name("emblem-ok-symbolic" if ok else "dialog-warning-symbolic")
+        self.status.set_label("¡Listo! Desde ahora basta con 1+2 para conectarlo." if ok else info)
+        self.help.set_visible(False)
+        self.cancel = None
+        self.button.set_label("Cerrar" if ok else "Reintentar")
+        self.button.add_css_class("suggested-action")
+        if ok:
+            self.done = True
+            self.win.toast(f"Wiimote {info} emparejado")
+
+
 class ReleaseDialog(Adw.Dialog):
     """Lo nuevo de la versión, página por página."""
 
@@ -1104,6 +1178,7 @@ class Window(Adw.ApplicationWindow):
         self.list.connect("row-activated", lambda _l, row: self.select(row.key))
         header = Adw.HeaderBar()
         menu = Gio.Menu()
+        menu.append("Emparejar un Wiimote…", "app.pair")
         menu.append("Preferencias", "app.preferences")
         menu.append("Novedades", "app.news")
         menu.append("Acerca de Wii Gamepad", "app.about")
@@ -1425,6 +1500,8 @@ class App(Adw.Application):
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         for name, cb, accels in (("preferences", self.show_preferences, ["<Control>comma"]),
+                                 ("pair", lambda *_: PairDialog(self.get_active_window())
+                                  .present(self.get_active_window()), []),
                                  ("news", lambda *_: self.get_active_window().show_news(again=True), []),
                                  ("about", self.show_about, []),
                                  ("quit", lambda *_: self.get_active_window().close(), ["<Control>q"])):

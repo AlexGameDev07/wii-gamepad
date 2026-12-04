@@ -78,6 +78,14 @@ Wayland.
    `pair XX:XX:...`, `trust XX:XX:...` and `connect XX:XX:...`.
 4. Mark it as **trusted**: from then on pressing 1+2 is enough to reconnect.
 
+You can also do it from the window (☰ menu → **Emparejar un Wiimote…**) or with
+`python3 wii_pair.py`.
+
+**Used it on a Wii and 1+2 no longer connects?** Syncing it with the console makes the key
+saved on the PC useless. On the Wiimote's page, click **Reemparejar** and press the red SYNC
+button: it forgets the old pairing and makes a new one, keeping its name and profile
+(from a terminal: `python3 wii_pair.py XX:XX:...`).
+
 ## Usage
 
 ![Configuration window](docs/ventana.png)

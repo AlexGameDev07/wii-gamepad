@@ -80,6 +80,14 @@ Funciona en X11 y Wayland.
 4. Márcalo como **de confianza** (`trust`): así, después basta con presionar 1+2 para
    que se conecte solo.
 
+También puedes hacerlo desde la ventana (menú ☰ → **Emparejar un Wiimote…**) o con
+`python3 wii_pair.py`.
+
+**¿Lo usaste en una Wii y ya no conecta con 1+2?** Al sincronizarlo con la consola, la
+clave guardada en la PC deja de servir. En la página del Wiimote, pulsa **Reemparejar** y
+aprieta el botón rojo SYNC: olvida el emparejado viejo y hace uno nuevo, conservando su
+nombre y su perfil (por consola: `python3 wii_pair.py XX:XX:...`).
+
 ## Uso
 
 ![Ventana de configuración](docs/ventana.png)
