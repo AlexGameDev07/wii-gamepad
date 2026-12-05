@@ -33,7 +33,8 @@ jobs:
         id: info
         shell: python
         run: |
-          import importlib.util, os, pathlib, subprocess
+          import importlib.util, os, pathlib, subprocess, sys
+          sys.path.insert(0, os.getcwd())  # el script corre desde una carpeta temporal
           import wii_news
           sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
           vg = pathlib.Path(importlib.util.find_spec("vgamepad").submodule_search_locations[0])
