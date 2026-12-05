@@ -224,6 +224,18 @@ class Puente(Base):
         self.bridge.dormidos[RUTA] = 0
         self.assertIsNotNone(self.conectar())
 
+    def test_al_esperar_se_llama_y_puede_salir(self):
+        vueltas = []
+
+        def tecla():
+            vueltas.append(1)
+            if len(vueltas) == 3:
+                self.bridge.salir = True
+        self.bridge.al_esperar = tecla
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.run(hasta=time.monotonic() + 5)
+        self.assertEqual(len(vueltas), 3)
+
     def test_desconectado_se_quita(self):
         self.conectar()
         self.pulsar(A)
@@ -353,15 +365,6 @@ class Classic(Base):
         self.pulsar(con_classic(ext))
         self.assertIn(("mouse", 0x0002, 0), self.enviados)
 
-    def test_nunchuk_avisa_y_no_rompe(self):
-        p = self.conectar()
-        salida = io.StringIO()
-        self.mando.reportes.extend((estado(True), id_leido((0, 0, 0xA4, 0x20, 0, 0))))
-        with contextlib.redirect_stdout(salida):
-            p.leer()
-        self.assertIn("Nunchuk", salida.getvalue())
-        self.assertEqual(p.extras, {})
-
     def test_error_al_leer_el_id_reintenta(self):
         p = self.conectar()
         self.pulsar(estado(True), id_leido((0,) * 6, error=0x07))
@@ -369,6 +372,89 @@ class Classic(Base):
         antes = len(self.mando.escritos)
         self.pulsar(estado(True))
         self.assertEqual(self.mando.escritos[antes:antes + 3], list(ww.ACTIVAR_EXTENSION))
+
+
+REPOSO_NUNCHUK = bytes((0x80, 0x80, 0x80, 0x80, 0x80, 0x03))  # stick al centro, C y Z sueltos
+
+
+class Nunchuk(Base):
+    def enchufar(self, primer=REPOSO_NUNCHUK):
+        p = self.conectar()
+        salida = io.StringIO()
+        self.mando.reportes.extend((estado(True), id_leido((0, 0, 0xA4, 0x20, 0, 0)), con_classic(primer)))
+        with contextlib.redirect_stdout(salida):
+            p.leer()
+        self.assertIn("Nunchuk conectado", salida.getvalue())
+        self.assertIn(wg.NUNCHUK, p.extras)
+        return p
+
+    def test_decodificar(self):
+        self.assertEqual(ww.nunchuk(REPOSO_NUNCHUK), (set(), (0, 0)))
+        self.assertEqual(ww.nunchuk(bytes((0xFF, 0x00, 0, 0, 0, 0x00))), ({"C", "Z"}, (127, -128)))
+        self.assertEqual(ww.nunchuk(bytes((0x80, 0x80, 0, 0, 0, 0x01)))[0], {"C"})
+
+    def test_stick_mueve_el_izquierdo(self):
+        self.enchufar()
+        ext = bytearray(REPOSO_NUNCHUK)
+        ext[0], ext[1] = 0xFF, 0xFF  # derecha y arriba del todo
+        self.pulsar(con_classic(ext))
+        x, y = self.gamepad.estado["l"]
+        self.assertGreater(x, 30000)
+        self.assertGreater(y, 30000)  # XInput: arriba es positivo
+        self.pulsar(con_classic(REPOSO_NUNCHUK))
+        self.assertEqual(self.gamepad.estado["l"], (0, 0))
+
+    def test_c_y_z(self):
+        self.enchufar()
+        ext = bytearray(REPOSO_NUNCHUK)
+        ext[5] = 0x00  # C (LB en el recomendado) y Z (LT)
+        self.pulsar(con_classic(ext))
+        self.assertEqual(self.gamepad.botones, {"LEFT_SHOULDER"})
+        self.assertEqual(self.gamepad.estado["lt"], 255)
+        self.pulsar(con_classic(REPOSO_NUNCHUK))
+        self.assertEqual(self.gamepad.botones, set())
+        self.assertEqual(self.gamepad.estado["lt"], 0)
+
+    def test_reposo_movido_al_enchufarlo_no_se_toma_como_centro(self):
+        movido = bytearray(REPOSO_NUNCHUK)
+        movido[0] = 0xFF
+        p = self.enchufar(bytes(movido))
+        self.assertEqual(p.nunchuk_center, (0, 0))
+        ligero = self.enchufar_otra_vez(p, 0x85)
+        self.assertEqual(ligero.nunchuk_center, (5, 0))
+
+    def enchufar_otra_vez(self, p, x):
+        ext = bytearray(REPOSO_NUNCHUK)
+        ext[0] = x
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.mando.reportes.extend((estado(False), estado(True), id_leido((0, 0, 0xA4, 0x20, 0, 0)),
+                                        con_classic(ext)))
+            p.leer()
+        return p
+
+    def test_quitarlo_suelta_todo(self):
+        p = self.enchufar()
+        ext = bytearray(REPOSO_NUNCHUK)
+        ext[0], ext[5] = 0xFF, 0x01  # stick a la derecha y C apretado
+        self.pulsar(con_classic(ext))
+        salida = io.StringIO()
+        self.mando.reportes.append(estado(False))
+        with contextlib.redirect_stdout(salida):
+            p.leer()
+        self.assertIn("Nunchuk desconectado", salida.getvalue())
+        self.assertNotIn(wg.NUNCHUK, p.extras)
+        self.assertEqual(self.gamepad.botones, set())
+        self.assertEqual(self.gamepad.estado["l"], (0, 0))
+        self.assertEqual(self.mando.escritos[-1], wp.MODO_BOTONES)
+
+    def test_modo_mouse_con_el_stick(self):
+        self.enchufar()
+        self.pulsar(MAS_MENOS, SOLTAR)  # + y − activan el modo mouse
+        self.assertIsNotNone(self.bridge.mouse_owner)
+        ext = bytearray(REPOSO_NUNCHUK)
+        ext[0] = 0xFF
+        self.pulsar(con_classic(ext))
+        self.assertGreater(self.bridge.players[RUTA].mouse_stick[0], 0.5)
 
 
 class SinEvdev(unittest.TestCase):

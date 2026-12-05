@@ -1281,16 +1281,7 @@ class Player:
             elif ev.type == e.EV_ABS and dev.name == CLASSIC and ev.code in CLASSIC_STICK_AXES:
                 self.handle_classic_axis(ev.code, ev.value)
             elif ev.type == e.EV_ABS and dev.name == NUNCHUK and ev.code in (e.ABS_HAT0X, e.ABS_HAT0Y):
-                i = ev.code == e.ABS_HAT0Y
-                value = self.nunchuk_axes[i].convert(ev.value)
-                if abs(value) > ACTIVITY:
-                    self.last_input = time.monotonic()
-                if self.bridge.learning:
-                    self.learn_stick("nunchuk_stick", i, value)
-                elif self.mouse_mode:
-                    self.mouse_stick[i] = value
-                else:
-                    self.handle_stick(p["nunchuk_stick"], i, value)
+                self.handle_nunchuk_axis(ev.code == e.ABS_HAT0Y, ev.value)
             elif ev.type == e.EV_ABS and dev.name == ACCEL:
                 if abs(ev.value - self.motion.setdefault(ev.code, ev.value)) > MOTION_THRESHOLD:
                     self.motion[ev.code] = ev.value
@@ -1313,6 +1304,18 @@ class Player:
                     self.handle_stick(p["gyro"], GYRO_AXES[ev.code][0], value)
             elif ev.type == e.EV_SYN:
                 self.pad.syn()
+
+    def handle_nunchuk_axis(self, i, raw):
+        """Un eje del stick del Nunchuk en crudo (-128..127, arriba positivo); i: 0 = X, 1 = Y."""
+        value = self.nunchuk_axes[i].convert(raw)
+        if abs(value) > ACTIVITY:
+            self.last_input = time.monotonic()
+        if self.bridge.learning:
+            self.learn_stick("nunchuk_stick", i, value)
+        elif self.mouse_mode:
+            self.mouse_stick[i] = value
+        else:
+            self.handle_stick(self.profile["nunchuk_stick"], i, value)
 
     def handle_classic_axis(self, code, raw):
         """Un eje de los sticks del Classic, en crudo (code es uno de CLASSIC_STICK_AXES)."""

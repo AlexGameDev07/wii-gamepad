@@ -5,20 +5,22 @@
 
 Usa la misma lógica que en Linux (wii_gamepad.py: perfiles, combinaciones y modo mouse)
 y solo cambia lo que depende del sistema: lee el Wiimote por HID, crea el mando con
-ViGEmBus (vgamepad) y mueve el mouse con SendInput. Por ahora el Wiimote y el Classic
-Controller (o Classic Pro); todavía sin Nunchuk, acelerómetro ni Motion Plus.
+ViGEmBus (vgamepad) y mueve el mouse con SendInput. El Wiimote, el Nunchuk (stick, C y Z)
+y el Classic Controller (o Classic Pro); todavía sin acelerómetro ni Motion Plus.
 
     python wii_windows.py                  # usa el perfil activo de config.json
     python wii_windows.py --perfiles       # lista los perfiles
     python wii_windows.py --perfil NOMBRE  # cambia el perfil activo
 
-El Wiimote se empareja antes, una sola vez, con wii_windows_pair.py.
+Mientras corre, la tecla E busca y empareja Wiimotes (botón rojo SYNC) y Q sale. Si Windows
+no conoce ningún Wiimote, empieza a buscar solo.
 """
 import argparse
 import ctypes
 import math
 import os
 import sys
+import threading
 import time
 
 import wii_gamepad as wg
@@ -56,6 +58,13 @@ def escribir_registro(direccion, valor):
 
 
 ACTIVAR_EXTENSION = (escribir_registro(0xA400F0, 0x55), escribir_registro(0xA400FB, 0x00), LEER_ID)
+
+
+def nunchuk(ext):
+    """Los 6 bytes del Nunchuk: (botones apretados de C y Z, (x, y) del stick) con los valores
+    que da hid-wiimote: -128..127 y hacia arriba positivo. El acelerómetro aún no se usa."""
+    pulsados = {src for src, bit in (("Z", 0x01), ("C", 0x02)) if not ext[5] & bit}
+    return pulsados, (ext[0] - 0x80, ext[1] - 0x80)
 
 
 def classic(ext):
@@ -270,6 +279,7 @@ class WiimoteWindows:
         self.con_extension = False  # hay algo enchufado abajo
         self.extension = None  # None, "activando", "classic", "nunchuk" u "otro"
         self.anteriores_classic, self.ejes = set(), {}
+        self.anteriores_nunchuk, self.stick = set(), None
 
     def enviar(self, reporte):
         datos = bytearray(reporte)
@@ -293,7 +303,8 @@ class WiimoteWindows:
 
     def eventos(self):
         """Lee todo lo que llegó. Devuelve una lista de ("boton", código, 0/1), ("pila", %),
-        ("extension", nombre o None), ("classic", código, 0/1) y ("eje", código, valor).
+        ("extension", nombre o None), ("classic", código, 0/1), ("eje", código, valor) y
+        ("nunchuk", x, y). C y Z del Nunchuk llegan como ("boton", ...), como en Linux.
         Si el Wiimote se desconectó, deja pasar el OSError."""
         salida = []
         while (reporte := self.mando.leer(0)) is not None:
@@ -304,6 +315,8 @@ class WiimoteWindows:
                 self.identificar(reporte, salida)
             elif reporte[0] == 0x32 and self.extension == "classic" and len(reporte) >= 9:
                 self.leer_classic(reporte[3:9], salida)
+            elif reporte[0] == 0x32 and self.extension == "nunchuk" and len(reporte) >= 9:
+                self.leer_nunchuk(reporte[3:9], salida)
             pulsados = wp.botones(reporte)
             if pulsados is None:
                 continue
@@ -327,6 +340,7 @@ class WiimoteWindows:
                 salida.append(("extension", None))
             self.extension = None
             self.anteriores_classic, self.ejes = set(), {}
+            self.anteriores_nunchuk, self.stick = set(), None
         self.modo_botones()  # tras un reporte de estado hay que repetir el modo
 
     def identificar(self, reporte, salida):
@@ -352,6 +366,17 @@ class WiimoteWindows:
                 salida.append(("eje", code, valor))
         self.ejes = ejes
 
+    def leer_nunchuk(self, ext, salida):
+        pulsados, stick = nunchuk(ext)
+        for src in sorted(self.anteriores_nunchuk - pulsados):
+            salida.append(("boton", wg.SOURCES[src][0], 0))
+        for src in sorted(pulsados - self.anteriores_nunchuk):
+            salida.append(("boton", wg.SOURCES[src][0], 1))
+        self.anteriores_nunchuk = pulsados
+        if stick != self.stick:
+            salida.append(("nunchuk", *stick))
+        self.stick = stick
+
     def cerrar(self):
         self.mando.cerrar()
 
@@ -364,11 +389,12 @@ class RumbleWindows(wg.Rumble):
 
 
 class PlayerWindows(wg.Player):
-    """Un jugador de wii_gamepad con el Wiimote leído por HID. De los accesorios, solo el Classic."""
+    """Un jugador de wii_gamepad con el Wiimote leído por HID, con el Nunchuk o el Classic."""
 
     def __init__(self, bridge, wiimote, number, pad):
         super().__init__(bridge, wiimote.path, wiimote, number, pad)
         self.id = wiimote.path  # no hay sysfs para leer la MAC
+        self.reposo_nunchuk = False  # el próximo dato del stick dice dónde está su reposo
 
     def start(self):
         self.rumble = RumbleWindows(self.wiimote)
@@ -396,6 +422,14 @@ class PlayerWindows(wg.Player):
                 self.battery_reads.append(datos[0])
             elif tipo == "extension":
                 self.cambiar_extension(datos[0])
+            elif tipo == "nunchuk":
+                if self.reposo_nunchuk:
+                    # El primer dato es el reposo, salvo que el stick se estuviera moviendo.
+                    self.reposo_nunchuk = False
+                    self.nunchuk_center = tuple(c if abs(c) <= wg.NUNCHUK_REST else 0 for c in datos)
+                    self.make_axes()
+                for i, raw in enumerate(datos):
+                    self.handle_nunchuk_axis(i, raw)
             elif tipo == "eje":
                 code, raw = datos
                 if code not in self.classic_center:
@@ -412,14 +446,16 @@ class PlayerWindows(wg.Player):
         for viejo in list(self.extras):
             del self.extras[viejo]
             self.forget_extra(viejo)
-            print(f"[{self.label}] Classic Controller desconectado")
+            print(f"[{self.label}] {'Nunchuk' if viejo == wg.NUNCHUK else 'Classic Controller'} desconectado")
         if nombre == "classic":
             self.extras[wg.CLASSIC] = True
             self.classic_center = {}
             self.make_axes()
             print(f"[{self.label}] Classic Controller conectado")
         elif nombre == "nunchuk":
-            print(f"[{self.label}] Nunchuk conectado: en Windows todavía no se lee")
+            self.extras[wg.NUNCHUK] = True
+            self.reposo_nunchuk = True
+            print(f"[{self.label}] Nunchuk conectado")
         elif nombre:
             print(f"[{self.label}] Accesorio desconocido conectado: no se lee")
         self.bridge.state_dirty = True
@@ -454,6 +490,8 @@ class BridgeWindows(wg.Bridge):
     def __init__(self, pad, mouse, config_path, rutas, abrir, esperar, crear_pad=PadWindows):
         self.rutas, self.abrir, self.esperar, self.crear_pad = rutas, abrir, esperar, crear_pad
         self.dormidos = {}  # ruta -> cuándo volver a probarla
+        self.al_esperar = None  # se llama en cada vuelta (las teclas de la consola)
+        self.salir = False
         super().__init__(pad, mouse, config_path)
         self.kb = TecladoWindows()
 
@@ -528,7 +566,9 @@ class BridgeWindows(wg.Bridge):
     def run(self, once=False, hasta=None):
         """Atiende a los Wiimotes hasta Ctrl+C (o hasta el instante hasta, para las pruebas)."""
         last_scan = -math.inf
-        while hasta is None or time.monotonic() < hasta:
+        while (hasta is None or time.monotonic() < hasta) and not self.salir:
+            if self.al_esperar:
+                self.al_esperar()
             now = time.monotonic()
             if now - last_scan >= 1:
                 last_scan = now
@@ -547,7 +587,8 @@ class BridgeWindows(wg.Bridge):
             if owner := self.mouse_owner:
                 self.mouse.velocity = owner.mouse_velocity(now)
                 timeout = min(timeout, self.mouse.tick(now))
-            self.esperar([p.wiimote.mando for p in self.players.values()], max(0.0, timeout))
+            # Despierta al menos cada 0,2 s para atender las teclas.
+            self.esperar([p.wiimote.mando for p in self.players.values()], max(0.0, min(timeout, 0.2)))
 
 
 def esperar_windows(kernel32):
@@ -561,11 +602,61 @@ def esperar_windows(kernel32):
     return esperar
 
 
+class Emparejador:
+    """Empareja Wiimotes en otro hilo mientras el puente sigue atendiendo a los demás; los
+    nuevos aparecen solos en el siguiente scan del puente."""
+
+    def __init__(self, api):
+        self.api, self.hilo = api, None
+
+    def ocupado(self):
+        return self.hilo is not None and self.hilo.is_alive()
+
+    def empezar(self):
+        if self.ocupado():
+            print("Ya estoy buscando Wiimotes...")
+            return
+        self.hilo = threading.Thread(target=self._buscar, daemon=True)
+        self.hilo.start()
+
+    def _buscar(self):
+        print("Buscando Wiimotes: pulsa el botón rojo SYNC, bajo la tapa de las pilas (puedes "
+              "pulsarlo en varios a la vez)...", flush=True)
+        sin_pin = set()
+        try:
+            emparejados = wp.emparejar(self.api, sin_pin=sin_pin)
+        except OSError as err:
+            print(f"No se pudo buscar ({err})")
+            return
+        if not emparejados:
+            print("No apareció ningún Wiimote nuevo. Pulsa E para volver a buscar.")
+        for direccion in sorted(emparejados):
+            print(f"{direccion}: emparejado" + (" sin PIN (la próxima vez habrá que repetir SYNC)"
+                                                 if direccion in sin_pin else
+                                                 "; la próxima vez basta con pulsar un botón"))
+
+
+def teclas_consola(emparejador, bridge):
+    """Lee las teclas de la consola sin bloquear: E empareja, Q sale."""
+    import msvcrt
+
+    def atender():
+        while msvcrt.kbhit():
+            tecla = msvcrt.getwch().lower()
+            if tecla == "e":
+                emparejador.empezar()
+            elif tecla == "q":
+                bridge.salir = True
+    return atender
+
+
 def main():
     parser = argparse.ArgumentParser(description="Wii Gamepad en Windows: Wiimote -> mando de Xbox 360")
     parser.add_argument("--config", type=wg.Path, default=wg.CONFIG, help=f"archivo de configuración (def. {wg.CONFIG})")
     parser.add_argument("--perfil", help="perfil que usan los Wiimotes")
     parser.add_argument("--perfiles", action="store_true", help="listar los perfiles y salir")
+    parser.add_argument("--estado", action="store_true", help="mostrar los Wiimotes que conoce Windows y salir")
+    parser.add_argument("--olvidar", action="store_true", help="quitar de Windows los Wiimotes guardados y salir")
     args = parser.parse_args()
 
     cfg = wg.load_config(args.config)
@@ -580,6 +671,12 @@ def main():
         wg.save_config(cfg, args.config)
     if sys.platform != "win32":
         parser.exit(1, "Esto solo funciona en Windows.\n")
+    if args.estado or args.olvidar:
+        api = wp.cargar_api()
+        if args.olvidar:
+            print(f"Wiimotes olvidados: {wp.quitar(api, lambda d: d.fRemembered)}")
+        print("\n".join(wp.estado(api)) or "Windows no conoce ningún Wiimote")
+        return
 
     try:
         import vgamepad  # noqa: F401
@@ -598,7 +695,22 @@ def main():
     combo = wg.MOUSE_COMBOS.get(cfg["mouse_combo"], wg.MOUSE_COMBOS["none"])[1]
     print(f"Configuración: {args.config}")
     print(f"Modo mouse: {combo}")
-    print("Esperando el Wiimote (pulsa cualquier botón)... Ctrl+C para salir")
+    emparejador = None
+    try:
+        api = wp.cargar_api()
+        if next(wp.radios(api), None):
+            emparejador = Emparejador(api)
+        else:
+            print("No hay ningún adaptador Bluetooth encendido: enciéndelo para usar los Wiimotes.")
+    except OSError as err:
+        print(f"No se pudo usar el Bluetooth de Windows ({err})")
+    if emparejador:
+        bridge.al_esperar = teclas_consola(emparejador, bridge)
+        print("Teclas: E = emparejar un Wiimote · Q = salir")
+        if not list(wp.wiimotes(api, 0)):
+            emparejador.empezar()
+        else:
+            print("Esperando los Wiimotes (pulsa cualquier botón del mando)...")
     try:
         bridge.run()
     except KeyboardInterrupt:
@@ -607,5 +719,20 @@ def main():
         bridge.close()
 
 
+def main_empaquetado():
+    """Abierto con doble clic (el .exe), que la consola no se cierre antes de leer el error."""
+    try:
+        main()
+    except SystemExit as salida:
+        if salida.code:
+            input("\nPulsa Enter para cerrar...")
+        raise
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        input("\nAlgo falló. Pulsa Enter para cerrar...")
+        raise
+
+
 if __name__ == "__main__":
-    main()
+    main_empaquetado() if getattr(sys, "frozen", False) else main()
