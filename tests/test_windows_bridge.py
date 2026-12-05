@@ -466,7 +466,10 @@ class SinEvdev(unittest.TestCase):
 
     def test_los_codigos_coinciden_con_evdev(self):
         import wii_ecodes
-        from evdev import ecodes
+        try:
+            from evdev import ecodes
+        except ImportError:
+            self.skipTest("evdev solo existe en Linux")
         for nombre, valor in vars(wii_ecodes.e).items():
             if nombre.isupper():
                 self.assertEqual(valor, getattr(ecodes, nombre), nombre)
