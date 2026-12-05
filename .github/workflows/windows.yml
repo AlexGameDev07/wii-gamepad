@@ -1,0 +1,80 @@
+# Construye Wii Gamepad para Windows: el programa (PyInstaller) y el instalador (Inno Setup)
+# con el driver ViGEmBus dentro. Deja los dos como artefacto de la ejecución; no publica nada.
+name: Windows
+
+on:
+  push:
+    branches: [feature/windows-pair]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      # vgamepad abre el instalador de ViGEmBus al instalarse con pip: aquí no hace falta.
+      VGAMEPAD_SKIP_VIGEMBUS_INSTALL: "true"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dependencias
+        run: python -m pip install --upgrade pip vgamepad pyinstaller
+
+      - name: Pruebas
+        run: |
+          python tests/test_windows_pair.py
+          python tests/test_windows_bridge.py
+
+      - name: Versión y rutas
+        id: info
+        shell: python
+        run: |
+          import importlib.util, os, pathlib, subprocess
+          import wii_news
+          sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+          vg = pathlib.Path(importlib.util.find_spec("vgamepad").submodule_search_locations[0])
+          msi = vg / "win" / "vigem" / "install" / "x64" / "ViGEmBusSetup_x64.msi"
+          assert msi.is_file(), msi
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={wii_news.VERSION}-pruebas-{sha}\n")
+              out.write(f"msi={msi}\n")
+
+      - name: Programa (PyInstaller)
+        run: >
+          pyinstaller --noconfirm --clean --console --name WiiGamepad
+          --icon packaging/windows/wii-gamepad.ico
+          --collect-binaries vgamepad --collect-data vgamepad
+          --hidden-import vgamepad.win.virtual_gamepad
+          wii_windows.py
+
+      - name: Comprobar que el programa arranca
+        run: |
+          dist\WiiGamepad\WiiGamepad.exe --perfiles
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Instalador (Inno Setup)
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+            "/DVersion=${{ steps.info.outputs.version }}" `
+            "/DDist=$pwd\dist\WiiGamepad" `
+            "/DViGEm=${{ steps.info.outputs.msi }}" `
+            packaging\windows\wii-gamepad.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Versión portátil (zip)
+        run: |
+          Copy-Item packaging\windows\TERCEROS.txt dist\WiiGamepad\
+          Compress-Archive -Path dist\WiiGamepad -DestinationPath "dist\WiiGamepad-${{ steps.info.outputs.version }}-portatil.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WiiGamepad-${{ steps.info.outputs.version }}
+          path: |
+            dist/WiiGamepad-*-instalador.exe
+            dist/WiiGamepad-*-portatil.zip
+          retention-days: 30
