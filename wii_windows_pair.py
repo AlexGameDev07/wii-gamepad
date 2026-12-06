@@ -17,6 +17,7 @@ deja teclearlos, pero su API sí los acepta. Sigue los mismos pasos que Dolphin
 import argparse
 import ctypes
 import sys
+import threading
 import time
 
 BLUETOOTH_SERVICE_ENABLE = 1
@@ -26,6 +27,11 @@ ERROR_MORE_DATA = 234
 INQUIRY = 3  # en unidades de 1,28 s
 RONDAS = 8  # unos 30 s: da tiempo a abrir la tapa y cubre el parpadeo de SYNC entero
 RONDAS_MINIMAS = 3  # Windows rara vez lo consigue a la primera
+# La forma Ex del PIN (por callback) está en pruebas: en la primera PC donde se probó se quedó
+# colgada. Solo se usa con --pin-ex, y con un límite de tiempo.
+USAR_PIN_EX = False
+ESPERA_PIN_EX = 15  # s
+PIN_COLGADO = False  # una autenticación quedó colgada: no se intenta otra (se conecta sin PIN)
 INTENTOS_PIN = 3  # el PIN suele fallar la primera vez (error 31) y entrar en la siguiente
 NOMBRES = ("Nintendo RVL-CNT", "Nintendo RVL-WBC")  # Wiimote y Balance Board
 CLASES = (0x002504, 0x000508)  # RVL-CNT-01 y RVL-CNT-01-TR, por si Windows no resuelve el nombre
@@ -319,18 +325,39 @@ def autenticar_ex(api, radio, radio_info, dev):
     return res, detalle
 
 
+def autenticar_ex_con_limite(api, radio, radio_info, dev, espera=None):
+    """autenticar_ex en otro hilo, para que no cuelgue la búsqueda si Windows nunca responde.
+    Si se pasa del tiempo, la forma Ex queda desactivada el resto de la sesión."""
+    global USAR_PIN_EX, PIN_COLGADO
+    resultado = []
+    hilo = threading.Thread(target=lambda: resultado.append(autenticar_ex(api, radio, radio_info, dev)),
+                            daemon=True)
+    hilo.start()
+    hilo.join(ESPERA_PIN_EX if espera is None else espera)
+    if hilo.is_alive():
+        USAR_PIN_EX, PIN_COLGADO = False, True
+        return None, f"Windows no respondió en {ESPERA_PIN_EX} s; ya no se usa la forma Ex"
+    return resultado[0]
+
+
 def autenticar(api, radio, radio_info, dev):
-    """Con el botón SYNC el Wiimote espera la dirección del PC como PIN. Primero con la
-    forma Ex (PIN en bytes); si falla, con la antigua (la de Dolphin)."""
-    res_ex, detalle = autenticar_ex(api, radio, radio_info, dev)
+    """Con el botón SYNC el Wiimote espera la dirección del PC como PIN. Con --pin-ex, primero
+    la forma Ex (PIN en bytes); si no, o si falla, la antigua (la de Dolphin)."""
+    if PIN_COLGADO:
+        return False
+    res_ex, detalle = (autenticar_ex_con_limite(api, radio, radio_info, dev) if USAR_PIN_EX
+                       else (None, "sin probar"))
+    if res_ex is None and "no respondió" in detalle:
+        print(f"{mac(dev.Address)}: {detalle}", file=sys.stderr)
+        return False  # con una autenticación colgada, otra también podría colgarse
     if res_ex == ERROR_SUCCESS:
         res = ERROR_SUCCESS
     else:
         pin = clave(radio_info.address)
         res = api.BluetoothAuthenticateDevice(None, radio, ctypes.byref(dev), pin, len(pin))
     if res != ERROR_SUCCESS:
-        print(f"{mac(dev.Address)}: no aceptó el PIN (error {res}; Ex: error {res_ex}, {detalle})",
-              file=sys.stderr)
+        print(f"{mac(dev.Address)}: no aceptó el PIN (error {res}"
+              + (f"; Ex: error {res_ex}, {detalle})" if USAR_PIN_EX else ")"), file=sys.stderr)
         return False
     if res_ex == ERROR_SUCCESS:
         print(f"{mac(dev.Address)}: PIN aceptado ({detalle})")
@@ -704,6 +731,7 @@ def main():
     parser = argparse.ArgumentParser(description="Empareja Wiimotes en Windows sin escribir ningún PIN")
     parser.add_argument("--rapido", action="store_true", help="usar 1+2 en vez del botón rojo SYNC")
     parser.add_argument("--olvidar", action="store_true", help="quitar de Windows los Wiimotes guardados")
+    parser.add_argument("--pin-ex", action="store_true", help="probar la forma Ex del PIN (en pruebas)")
     parser.add_argument("--estado", action="store_true", help="mostrar los Wiimotes que conoce Windows y salir")
     parser.add_argument("--diagnostico", action="store_true", help="mostrar lo que ve Windows, sin emparejar")
     parser.add_argument("--probar", action="store_true",
@@ -713,6 +741,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.exit(1, "Esto solo funciona en Windows.\n")
+    global USAR_PIN_EX
+    USAR_PIN_EX = args.pin_ex
     if args.probar or args.xbox:
         probar_en_windows(parser, xbox=args.xbox)
         return

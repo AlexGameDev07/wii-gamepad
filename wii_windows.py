@@ -12,8 +12,10 @@ y el Classic Controller (o Classic Pro); todavía sin acelerómetro ni Motion Pl
     python wii_windows.py --perfiles       # lista los perfiles
     python wii_windows.py --perfil NOMBRE  # cambia el perfil activo
 
-Mientras corre, la tecla E busca y empareja Wiimotes (botón rojo SYNC) y Q sale. Si Windows
-no conoce ningún Wiimote, empieza a buscar solo.
+Mientras corre, la tecla E busca y empareja Wiimotes (botón rojo SYNC), D anota en el
+registro dónde está cada hilo (por si algo se queda colgado) y Q sale. Si Windows no conoce
+ningún Wiimote, empieza a buscar solo. Todo lo que sale en la consola se guarda también en
+%LOCALAPPDATA%\Wii Gamepad\registro.txt (y la sesión anterior en registro-anterior.txt).
 """
 import argparse
 import ctypes
@@ -25,6 +27,7 @@ import time
 
 import wii_gamepad as wg
 import wii_windows_pair as wp
+from wii_news import VERSION
 from wii_gamepad import e
 
 # Botón del Wiimote (nombre de wii_windows_pair.BOTONES) -> id de origen de wii_gamepad.SOURCES
@@ -636,15 +639,78 @@ class Emparejador:
                                                  "; la próxima vez basta con pulsar un botón"))
 
 
-def teclas_consola(emparejador, bridge):
-    """Lee las teclas de la consola sin bloquear: E empareja, Q sale."""
+class Tee:
+    """Escribe en la consola y en el registro a la vez; en el registro, con la hora."""
+
+    def __init__(self, consola, archivo):
+        self.consola, self.archivo, self.inicio_linea = consola, archivo, True
+
+    def write(self, texto):
+        if self.consola:
+            try:
+                self.consola.write(texto)
+            except (OSError, ValueError):
+                pass
+        for linea in texto.splitlines(keepends=True):
+            if self.inicio_linea:
+                self.archivo.write(time.strftime("%H:%M:%S "))
+            self.archivo.write(linea)
+            self.inicio_linea = linea.endswith("\n")
+        return len(texto)
+
+    def flush(self):
+        for f in (self.consola, self.archivo):
+            try:
+                f and f.flush()
+            except (OSError, ValueError):
+                pass
+
+    def isatty(self):
+        return False
+
+
+def abrir_registro():
+    """Copia lo que sale en la consola a registro.txt. Devuelve (ruta, archivo) o (None, None)."""
+    base = wg.Path(os.environ.get("LOCALAPPDATA") or wg.Path.home()) / "Wii Gamepad"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        ruta = base / "registro.txt"
+        if ruta.exists():
+            ruta.replace(base / "registro-anterior.txt")
+        archivo = open(ruta, "w", encoding="utf-8", buffering=1)
+    except OSError as err:
+        print(f"No se pudo crear el registro ({err})")
+        return None, None
+    sys.stdout, sys.stderr = Tee(sys.stdout, archivo), Tee(sys.stderr, archivo)
+    import platform
+    print(f"Wii Gamepad {VERSION} · Windows {platform.version()} · Python {platform.python_version()}")
+    return ruta, archivo
+
+
+def volcar_hilos(archivo):
+    """Anota en el registro en qué línea está cada hilo: sirve para ver dónde se colgó algo."""
+    import faulthandler
+    if archivo is None:
+        print("No hay registro donde anotarlo")
+        return
+    print("--- Dónde está cada hilo ---")
+    sys.stdout.flush()
+    faulthandler.dump_traceback(file=archivo, all_threads=True)
+    archivo.flush()
+    print("--- (anotado en el registro) ---")
+
+
+def teclas_consola(emparejador, bridge, registro=None):
+    """Lee las teclas de la consola sin bloquear: E empareja, D anota los hilos, Q sale."""
     import msvcrt
 
     def atender():
         while msvcrt.kbhit():
             tecla = msvcrt.getwch().lower()
-            if tecla == "e":
+            if tecla == "e" and emparejador:
                 emparejador.empezar()
+            elif tecla == "d":
+                volcar_hilos(registro)
             elif tecla == "q":
                 bridge.salir = True
     return atender
@@ -657,6 +723,7 @@ def main():
     parser.add_argument("--perfiles", action="store_true", help="listar los perfiles y salir")
     parser.add_argument("--estado", action="store_true", help="mostrar los Wiimotes que conoce Windows y salir")
     parser.add_argument("--olvidar", action="store_true", help="quitar de Windows los Wiimotes guardados y salir")
+    parser.add_argument("--pin-ex", action="store_true", help="probar la forma Ex del PIN al emparejar (en pruebas)")
     args = parser.parse_args()
 
     cfg = wg.load_config(args.config)
@@ -678,6 +745,8 @@ def main():
         print("\n".join(wp.estado(api)) or "Windows no conoce ningún Wiimote")
         return
 
+    ruta_registro, registro = abrir_registro()
+    wp.USAR_PIN_EX = args.pin_ex
     try:
         import vgamepad  # noqa: F401
     except ImportError:
@@ -694,6 +763,8 @@ def main():
                            esperar=esperar_windows(kernel32))
     combo = wg.MOUSE_COMBOS.get(cfg["mouse_combo"], wg.MOUSE_COMBOS["none"])[1]
     print(f"Configuración: {args.config}")
+    if ruta_registro:
+        print(f"Registro: {ruta_registro}")
     print(f"Modo mouse: {combo}")
     emparejador = None
     try:
@@ -704,9 +775,9 @@ def main():
             print("No hay ningún adaptador Bluetooth encendido: enciéndelo para usar los Wiimotes.")
     except OSError as err:
         print(f"No se pudo usar el Bluetooth de Windows ({err})")
+    bridge.al_esperar = teclas_consola(emparejador, bridge, registro)
     if emparejador:
-        bridge.al_esperar = teclas_consola(emparejador, bridge)
-        print("Teclas: E = emparejar un Wiimote · Q = salir")
+        print("Teclas: E = emparejar un Wiimote · D = anotar diagnóstico · Q = salir")
         if not list(wp.wiimotes(api, 0)):
             emparejador.empezar()
         else:

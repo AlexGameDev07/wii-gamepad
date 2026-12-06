@@ -10,7 +10,9 @@ import contextlib
 import ctypes
 import io
 import sys
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -281,12 +283,36 @@ class Emparejar(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(wp.emparejar(api, sin_pin=sin_pin), {"A6:A5:A4:A3:A2:A1"})
-        self.assertEqual(len(api.pines), 2 * wp.INTENTOS_PIN)  # Ex y la antigua en cada intento
+        self.assertEqual(len(api.pines), wp.INTENTOS_PIN)  # sin --pin-ex, solo la antigua
         self.assertEqual(sin_pin, {"A6:A5:A4:A3:A2:A1"})
         self.assertIn("sin PIN", err.getvalue())
         self.assertIn("conectado, sin PIN", wp.estado(api)[0])
 
+    def con_ex(self):
+        self.addCleanup(setattr, wp, "USAR_PIN_EX", False)
+        self.addCleanup(setattr, wp, "PIN_COLGADO", False)
+        wp.USAR_PIN_EX = True
+
+    def test_sin_pin_ex_no_usa_la_forma_ex(self):
+        api = ApiFalsa(Dispositivo())
+        self.assertEqual(wp.emparejar(api), {"A6:A5:A4:A3:A2:A1"})
+        self.assertEqual(api.respuestas, [])
+
+    def test_forma_ex_colgada_no_cuelga_la_busqueda(self):
+        self.con_ex()
+        api = ApiFalsa(Dispositivo())
+        api._BluetoothAuthenticateDeviceEx = lambda *a: time.sleep(5) or 0
+        sin_pin = set()
+        inicio = time.monotonic()
+        with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(wp, "ESPERA_PIN_EX", 0.2):
+            self.assertEqual(wp.emparejar(api, sin_pin=sin_pin), {"A6:A5:A4:A3:A2:A1"})
+        self.assertLess(time.monotonic() - inicio, 3)
+        self.assertIn("no respondió", err.getvalue())
+        self.assertEqual(sin_pin, {"A6:A5:A4:A3:A2:A1"})  # se conectó sin PIN
+        self.assertEqual(api.pines, [])  # y no probó la forma antigua tras el cuelgue
+
     def test_forma_ex_manda_el_pin_en_bytes(self):
+        self.con_ex()
         api = ApiFalsa(Dispositivo())
         salida = io.StringIO()
         with contextlib.redirect_stdout(salida):
@@ -296,6 +322,7 @@ class Emparejar(unittest.TestCase):
         self.assertIn("PIN aceptado", salida.getvalue())
 
     def test_si_falla_ex_prueba_la_antigua(self):
+        self.con_ex()
         api = ApiFalsa(Dispositivo())
         api.fallos_pin = 1  # falla la Ex, entra la antigua en el mismo intento
         with contextlib.redirect_stdout(io.StringIO()):
@@ -303,6 +330,7 @@ class Emparejar(unittest.TestCase):
         self.assertEqual(len(api.pines), 2)
 
     def test_windows_sin_forma_ex(self):
+        self.con_ex()
         api = ApiFalsa(Dispositivo())
         api.con_ex = False
         self.assertEqual(wp.emparejar(api), {"A6:A5:A4:A3:A2:A1"})
