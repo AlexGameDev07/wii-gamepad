@@ -1,0 +1,866 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AlexDev07
+// Ventana de Wii Gamepad en Windows. Los datos vienen del objeto «app» (wii_windows_gui.py).
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: win
+    width: 1040
+    height: 700
+    minimumWidth: 820
+    minimumHeight: 560
+    visible: false
+    title: "Wii Gamepad"
+    color: t.bg
+
+    property int page: 0
+
+    // --- tema: sigue el modo claro/oscuro y el color de acento de Windows
+    QtObject {
+        id: t
+        readonly property bool dark: app.dark
+        readonly property color accent: app.accent
+        readonly property color bg: dark ? "#1f1f1f" : "#f3f3f3"
+        readonly property color side: dark ? "#191919" : "#ebebeb"
+        readonly property color card: dark ? "#2a2a2a" : "#ffffff"
+        readonly property color cardHover: dark ? "#323232" : "#f7f7f7"
+        readonly property color border: dark ? "#383838" : "#e3e3e3"
+        readonly property color text: dark ? "#f5f5f5" : "#1b1b1b"
+        readonly property color sub: dark ? "#a3a3a3" : "#616161"
+        readonly property color danger: "#e5484d"
+        readonly property color ok: "#2fb171"
+        readonly property color warn: "#e8a33a"
+        readonly property color chip: dark ? "#3a3a3a" : "#eeeeee"
+        readonly property string font: Qt.platform.os === "windows" ? "Segoe UI Variable Text" : "Sans"
+        readonly property string icons: app.iconFont
+    }
+
+    font.family: t.font
+    font.pixelSize: 14
+
+    palette.window: t.card
+    palette.windowText: t.text
+    palette.base: t.card
+    palette.alternateBase: t.cardHover
+    palette.text: t.text
+    palette.button: t.card
+    palette.buttonText: t.text
+    palette.highlight: t.accent
+    palette.highlightedText: "#ffffff"
+    palette.placeholderText: t.sub
+    palette.mid: t.border
+    palette.dark: t.border
+    palette.light: t.cardHover
+
+    // --- piezas -----------------------------------------------------------------------
+
+    component Icon: Text {
+        property string glyph: ""
+        text: t.icons ? glyph : ""
+        visible: t.icons !== ""
+        font.family: t.icons
+        font.pixelSize: 16
+        color: t.text
+    }
+
+    component Card: Rectangle {
+        color: t.card
+        radius: 10
+        border.color: t.border
+        border.width: 1
+    }
+
+    component Title: Label {
+        font.pixelSize: 28
+        font.weight: Font.DemiBold
+        color: t.text
+    }
+
+    component SectionTitle: Label {
+        font.pixelSize: 15
+        font.weight: Font.DemiBold
+        color: t.text
+        topPadding: 4
+    }
+
+    component Sub: Label {
+        color: t.sub
+        wrapMode: Text.WordWrap
+    }
+
+    component AccentButton: Button {
+        id: ab
+        property string glyph: ""
+        implicitHeight: 36
+        leftPadding: 16
+        rightPadding: 16
+        contentItem: RowLayout {
+            spacing: 8
+            Icon { glyph: ab.glyph; color: "white"; visible: ab.glyph !== "" && t.icons !== "" }
+            Label { text: ab.text; color: "white"; font.weight: Font.DemiBold }
+        }
+        background: Rectangle {
+            radius: 6
+            color: !ab.enabled ? Qt.rgba(t.accent.r, t.accent.g, t.accent.b, 0.45)
+                   : ab.down ? Qt.darker(t.accent, 1.2) : ab.hovered ? Qt.lighter(t.accent, 1.1) : t.accent
+        }
+    }
+
+    component SoftButton: Button {
+        id: sb
+        property string glyph: ""
+        property bool danger: false
+        implicitHeight: 36
+        leftPadding: 14
+        rightPadding: 14
+        contentItem: RowLayout {
+            spacing: 8
+            Icon { glyph: sb.glyph; color: sb.danger ? t.danger : t.text; visible: sb.glyph !== "" && t.icons !== "" }
+            Label { text: sb.text; color: sb.danger ? t.danger : t.text }
+        }
+        background: Rectangle {
+            radius: 6
+            color: sb.down ? t.border : sb.hovered ? t.cardHover : t.card
+            border.color: t.border
+        }
+    }
+
+    component Chip: Rectangle {
+        property alias text: chipLabel.text
+        property color tint: t.chip
+        property color ink: t.text
+        implicitWidth: chipLabel.implicitWidth + 16
+        implicitHeight: 24
+        radius: 12
+        color: tint
+        Label { id: chipLabel; anchors.centerIn: parent; font.pixelSize: 12; color: parent.ink }
+    }
+
+    component Combo: ComboBox {
+        id: cb
+        implicitHeight: 34
+        background: Rectangle {
+            radius: 6
+            color: cb.hovered ? t.cardHover : t.card
+            border.color: cb.activeFocus || cb.popup.visible ? t.accent : t.border
+        }
+        indicator: Label {
+            x: cb.width - width - 12
+            y: (cb.height - height) / 2
+            text: "\u25BE"
+            color: t.sub
+        }
+        contentItem: Label {
+            leftPadding: 12
+            rightPadding: 28
+            text: cb.displayText
+            color: t.text
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
+
+    component Toggle: Switch {
+        id: sw
+        implicitWidth: 44 + leftPadding + rightPadding
+        implicitHeight: 28
+        indicator: Rectangle {
+            implicitWidth: 44
+            implicitHeight: 22
+            x: sw.leftPadding
+            y: (sw.height - height) / 2
+            radius: 11
+            color: sw.checked ? t.accent : "transparent"
+            border.color: sw.checked ? t.accent : t.sub
+            Rectangle {
+                x: sw.checked ? parent.width - width - 5 : 5
+                y: (parent.height - height) / 2
+                width: 12; height: 12; radius: 6
+                color: sw.checked ? "white" : t.sub
+                Behavior on x { NumberAnimation { duration: 120 } }
+            }
+        }
+        contentItem: Item {}
+    }
+
+    component Slider_: Slider {
+        id: sl
+        background: Rectangle {
+            x: sl.leftPadding
+            y: sl.topPadding + sl.availableHeight / 2 - height / 2
+            width: sl.availableWidth
+            height: 4
+            radius: 2
+            color: t.chip
+            Rectangle { width: sl.visualPosition * parent.width; height: parent.height; radius: 2; color: t.accent }
+        }
+        handle: Rectangle {
+            x: sl.leftPadding + sl.visualPosition * (sl.availableWidth - width)
+            y: sl.topPadding + sl.availableHeight / 2 - height / 2
+            width: 20; height: 20; radius: 10
+            color: t.card
+            border.color: t.border
+            Rectangle { anchors.centerIn: parent; width: sl.pressed ? 10 : 12; height: width; radius: width / 2; color: t.accent }
+        }
+    }
+
+    // Una fila «nombre ……… [opción ▾]» de un editor
+    component OptionRow: RowLayout {
+        id: orow
+        property string label: ""
+        property var options: []
+        property string value: ""
+        signal picked(string id)
+        Layout.fillWidth: true
+        spacing: 12
+        Label { text: orow.label; color: t.text; Layout.fillWidth: true; elide: Text.ElideRight }
+        Combo {
+            id: combo
+            Layout.preferredWidth: 240
+            model: orow.options
+            textRole: "label"
+            valueRole: "id"
+            Component.onCompleted: currentIndex = indexOfValue(orow.value)
+            onActivated: orow.picked(currentValue)
+            Connections {
+                target: orow
+                function onValueChanged() { combo.currentIndex = combo.indexOfValue(orow.value) }
+            }
+        }
+    }
+
+    component NavItem: ItemDelegate {
+        id: nav
+        property string glyph: ""
+        property int index: 0
+        Layout.fillWidth: true
+        implicitHeight: 40
+        leftPadding: 14
+        highlighted: win.page === index
+        onClicked: win.page = index
+        contentItem: RowLayout {
+            spacing: 12
+            Icon { glyph: nav.glyph; color: nav.highlighted ? t.accent : t.text }
+            Label {
+                text: nav.text
+                color: t.text
+                font.weight: nav.highlighted ? Font.DemiBold : Font.Normal
+                Layout.fillWidth: true
+            }
+        }
+        background: Rectangle {
+            radius: 6
+            color: nav.highlighted ? (t.dark ? "#2d2d2d" : "#ffffff") : nav.hovered ? (t.dark ? "#242424" : "#f5f5f5") : "transparent"
+            Rectangle {
+                visible: nav.highlighted
+                width: 3; height: 16; radius: 2
+                color: t.accent
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+    }
+
+    // Aviso de una línea arriba de la página
+    component Banner: Rectangle {
+        property alias text: bannerText.text
+        property color tint: t.warn
+        Layout.fillWidth: true
+        implicitHeight: bannerText.implicitHeight + 24
+        radius: 8
+        color: Qt.rgba(tint.r, tint.g, tint.b, t.dark ? 0.18 : 0.12)
+        border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.5)
+        visible: text !== ""
+        Label {
+            id: bannerText
+            anchors.fill: parent
+            anchors.margins: 12
+            wrapMode: Text.WordWrap
+            color: t.text
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    // Página con título y contenido que se desplaza
+    component Page_: ScrollView {
+        id: pg
+        default property alias content: col.data
+        property string title: ""
+        property string subtitle: ""
+        contentWidth: availableWidth
+        clip: true
+        ColumnLayout {
+            id: col
+            width: Math.min(pg.availableWidth - 64, 980)
+            x: 32
+            spacing: 16
+            Item { implicitHeight: 12 }
+            Title { text: pg.title }
+            Sub { text: pg.subtitle; visible: text !== ""; Layout.fillWidth: true; Layout.topMargin: -8 }
+        }
+    }
+
+    // --- estructura ---------------------------------------------------------------------
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Rectangle {
+            Layout.fillHeight: true
+            Layout.preferredWidth: 232
+            color: t.side
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 4
+
+                RowLayout {
+                    Layout.margins: 6
+                    Layout.bottomMargin: 18
+                    spacing: 10
+                    Image { source: app.iconUrl; sourceSize.width: 32; sourceSize.height: 32 }
+                    ColumnLayout {
+                        spacing: 0
+                        Label { text: "Wii Gamepad"; font.pixelSize: 16; font.weight: Font.DemiBold; color: t.text }
+                        Label { text: "Versión " + app.version; font.pixelSize: 11; color: t.sub }
+                    }
+                }
+                NavItem { text: "Mandos"; glyph: ""; index: 0 }
+                NavItem { text: "Perfiles"; glyph: ""; index: 1 }
+                NavItem { text: "Modo mouse"; glyph: ""; index: 2 }
+                NavItem { text: "Registro"; glyph: ""; index: 3 }
+                Item { Layout.fillHeight: true }
+                NavItem { text: "Ajustes"; glyph: ""; index: 4 }
+            }
+        }
+
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: win.page
+
+            // ---- Mandos
+            Page_ {
+                title: "Mandos"
+                subtitle: "Cada Wiimote conectado es un mando de Xbox para los juegos."
+
+                Banner { text: app.error; tint: t.danger }
+                Banner { text: app.notice; tint: t.warn }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    AccentButton {
+                        text: app.pairing ? "Buscando…" : "Emparejar Wiimote"
+                        glyph: ""
+                        enabled: !app.pairing
+                        onClicked: app.pair()
+                    }
+                    SoftButton { text: "Olvidar emparejados"; glyph: ""; onClicked: forgetDialog.open() }
+                    Item { Layout.fillWidth: true }
+                }
+
+                Card {
+                    Layout.fillWidth: true
+                    visible: app.pairing
+                    implicitHeight: pairRow.implicitHeight + 32
+                    border.color: t.accent
+                    RowLayout {
+                        id: pairRow
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 16
+                        BusyIndicator { running: app.pairing; implicitWidth: 40; implicitHeight: 40 }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: "Buscando Wiimotes"; font.weight: Font.DemiBold; color: t.text }
+                            Sub {
+                                Layout.fillWidth: true
+                                text: "Quita la tapa de las pilas y presiona el botón rojo SYNC. Puedes hacerlo en varios Wiimotes a la vez."
+                            }
+                        }
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 14
+                    visible: app.players.length > 0
+                    Repeater {
+                        model: app.players
+                        Card {
+                            width: 300
+                            height: 164
+                            required property var modelData
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                spacing: 10
+                                RowLayout {
+                                    spacing: 12
+                                    Rectangle {
+                                        width: 44; height: 44; radius: 22
+                                        color: t.accent
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: modelData.number
+                                            color: "white"
+                                            font.pixelSize: 20
+                                            font.weight: Font.Bold
+                                        }
+                                    }
+                                    ColumnLayout {
+                                        spacing: 0
+                                        Layout.fillWidth: true
+                                        Label { text: modelData.name; font.pixelSize: 16; font.weight: Font.DemiBold; color: t.text }
+                                        Label {
+                                            text: modelData.profile
+                                            color: t.sub
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    spacing: 6
+                                    Chip { text: "Nunchuk"; visible: modelData.nunchuk }
+                                    Chip { text: "Classic Controller"; visible: modelData.classic }
+                                    Chip { text: "Modo mouse"; visible: modelData.mouse; tint: t.accent; ink: "white" }
+                                    Chip { text: "Solo Wiimote"; visible: !modelData.nunchuk && !modelData.classic }
+                                }
+                                Item { Layout.fillHeight: true }
+                                RowLayout {
+                                    spacing: 10
+                                    visible: modelData.battery >= 0
+                                    Layout.fillWidth: true
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 6
+                                        radius: 3
+                                        color: t.chip
+                                        Rectangle {
+                                            width: parent.width * modelData.battery / 100
+                                            height: parent.height
+                                            radius: 3
+                                            color: modelData.battery <= 20 ? t.danger : modelData.battery <= 40 ? t.warn : t.ok
+                                        }
+                                    }
+                                    Label { text: modelData.battery + " %"; color: t.sub; font.pixelSize: 12 }
+                                }
+                                Sub { text: "Batería: leyendo…"; visible: modelData.battery < 0; font.pixelSize: 12 }
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: emptyCol.implicitHeight + 64
+                    visible: app.players.length === 0 && !app.pairing
+                    ColumnLayout {
+                        id: emptyCol
+                        anchors.centerIn: parent
+                        width: parent.width - 64
+                        spacing: 8
+                        Icon { glyph: ""; font.pixelSize: 40; color: t.sub; Layout.alignment: Qt.AlignHCenter }
+                        Label {
+                            text: "Ningún Wiimote conectado"
+                            font.pixelSize: 18
+                            font.weight: Font.DemiBold
+                            color: t.text
+                            Layout.alignment: Qt.AlignHCenter
+                        }
+                        Sub {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: "Si ya lo emparejaste, presiona cualquier botón del Wiimote. Si es la primera vez (o lo usaste en una Wii), toca «Emparejar Wiimote»."
+                        }
+                    }
+                }
+
+                Item { implicitHeight: 24 }
+            }
+
+            // ---- Perfiles
+            Page_ {
+                title: "Perfiles"
+                subtitle: "Qué botón del mando de Xbox hace cada botón. Los cambios se aplican al instante, sin reiniciar."
+
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: profCol.implicitHeight + 32
+                    ColumnLayout {
+                        id: profCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 12
+                        OptionRow {
+                            label: "Perfil en uso"
+                            options: app.profiles.map(n => ({ id: n, label: n }))
+                            value: app.activeProfile
+                            onPicked: id => app.activeProfile = id
+                        }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: t.border }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Label { text: "Editando"; color: t.text; Layout.fillWidth: true }
+                            SoftButton { text: "Nuevo"; glyph: ""; onClicked: { newName.text = ""; newError.text = ""; newDialog.open() } }
+                            SoftButton {
+                                text: "Borrar"; glyph: ""; danger: true
+                                enabled: app.profiles.length > 1
+                                onClicked: deleteDialog.open()
+                            }
+                            Combo {
+                                id: editCombo
+                                Layout.preferredWidth: 240
+                                model: app.profiles
+                                Component.onCompleted: currentIndex = find(app.editProfile)
+                                onActivated: app.editProfile = currentText
+                                Connections {
+                                    target: app
+                                    function onConfigChanged() { editCombo.currentIndex = editCombo.find(app.editProfile) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: app.buttonSections
+                    ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 8
+                        SectionTitle { text: modelData.title }
+                        Card {
+                            Layout.fillWidth: true
+                            implicitHeight: rowsCol.implicitHeight + 24
+                            ColumnLayout {
+                                id: rowsCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 16
+                                spacing: 6
+                                Repeater {
+                                    model: modelData.rows
+                                    OptionRow {
+                                        required property var modelData
+                                        label: modelData.label
+                                        options: app.targetOptions
+                                        value: modelData.target
+                                        onPicked: id => app.setButton(modelData.source, id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SectionTitle { text: "Sticks" }
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: sticksCol.implicitHeight + 24
+                    ColumnLayout {
+                        id: sticksCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 6
+                        Repeater {
+                            model: app.stickRows
+                            OptionRow {
+                                required property var modelData
+                                label: modelData.label
+                                options: app.stickOptions
+                                value: modelData.target
+                                onPicked: id => app.setStick(modelData.key, id)
+                            }
+                        }
+                    }
+                }
+                Item { implicitHeight: 24 }
+            }
+
+            // ---- Modo mouse
+            Page_ {
+                title: "Modo mouse"
+                subtitle: "Usa el Wiimote como mouse para moverte por Windows sin levantarte."
+
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: mouseCol.implicitHeight + 32
+                    ColumnLayout {
+                        id: mouseCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 12
+                        OptionRow {
+                            label: "Se activa con"
+                            options: app.mouseComboOptions
+                            value: app.mouseCombo
+                            onPicked: id => app.mouseCombo = id
+                        }
+                        OptionRow {
+                            label: "El puntero se mueve con"
+                            options: app.mouseMoveOptions
+                            value: app.mouseMove
+                            onPicked: id => app.mouseMove = id
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Label { text: "Velocidad del puntero"; color: t.text; Layout.fillWidth: true }
+                            Slider_ {
+                                id: speed
+                                Layout.preferredWidth: 240
+                                from: 0.3; to: 3.0; stepSize: 0.1
+                                value: app.mouseSpeed
+                                onMoved: app.mouseSpeed = value
+                            }
+                            Label { text: "×" + speed.value.toFixed(1); color: t.sub; Layout.preferredWidth: 36 }
+                        }
+                    }
+                }
+
+                SectionTitle { text: "Botones en modo mouse" }
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: mbCol.implicitHeight + 24
+                    ColumnLayout {
+                        id: mbCol
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 6
+                        Repeater {
+                            model: app.mouseRows
+                            OptionRow {
+                                required property var modelData
+                                label: modelData.label
+                                options: app.mouseActionOptions
+                                value: modelData.action
+                                onPicked: id => app.setMouseButton(modelData.source, id)
+                            }
+                        }
+                    }
+                }
+                Item { implicitHeight: 24 }
+            }
+
+            // ---- Registro
+            Page_ {
+                title: "Registro"
+                subtitle: "Lo que va pasando. Si algo falla, copia esto y envíalo."
+
+                RowLayout {
+                    spacing: 10
+                    SoftButton { text: "Copiar todo"; glyph: ""; onClicked: app.copyLog() }
+                    SoftButton { text: "Abrir carpeta"; glyph: ""; onClicked: app.openLogFolder() }
+                    SoftButton { text: "Anotar diagnóstico"; glyph: ""; onClicked: app.dumpThreads() }
+                }
+                Card {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(320, win.height - 260)
+                    ScrollView {
+                        id: logScroll
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        TextArea {
+                            id: logArea
+                            text: app.log
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.Wrap
+                            font.family: Qt.platform.os === "windows" ? "Cascadia Mono" : "Monospace"
+                            font.pixelSize: 12
+                            color: t.text
+                            padding: 12
+                            background: null
+                            onTextChanged: cursorPosition = length
+                        }
+                    }
+                }
+            }
+
+            // ---- Ajustes
+            Page_ {
+                title: "Ajustes"
+
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: setCol.implicitHeight + 32
+                    ColumnLayout {
+                        id: setCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 14
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "Abrir al iniciar Windows"; color: t.text }
+                                Sub { text: "Arranca en la bandeja, listo para cuando enciendas un Wiimote."; Layout.fillWidth: true }
+                            }
+                            Toggle { checked: app.startWithWindows; onToggled: app.startWithWindows = checked }
+                        }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: t.border }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "Vibración"; color: t.text }
+                                Sub { text: "Los juegos hacen vibrar el Wiimote."; Layout.fillWidth: true }
+                            }
+                            Toggle { checked: app.rumble; onToggled: app.rumble = checked }
+                        }
+                    }
+                }
+
+                SectionTitle { text: "Acerca de" }
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: aboutCol.implicitHeight + 32
+                    ColumnLayout {
+                        id: aboutCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 8
+                        Label { text: "Wii Gamepad " + app.version + " para Windows (en pruebas)"; color: t.text; font.weight: Font.DemiBold }
+                        Sub {
+                            Layout.fillWidth: true
+                            text: "Software libre (GPL-3.0) de AlexDev07. Usa ViGEmBus para el mando de Xbox virtual."
+                        }
+                        RowLayout {
+                            spacing: 10
+                            SoftButton { text: "Página del proyecto"; onClicked: app.openUrl("https://github.com/AlexGameDev07/wii-gamepad") }
+                            SoftButton { text: "Reportar un problema"; onClicked: app.openUrl("https://github.com/AlexGameDev07/wii-gamepad/issues") }
+                        }
+                    }
+                }
+                SoftButton { text: "Salir de Wii Gamepad"; glyph: ""; danger: true; onClicked: app.quit() }
+                Item { implicitHeight: 24 }
+            }
+        }
+    }
+
+    // --- diálogos y avisos -------------------------------------------------------------
+
+    component Dialog_: Dialog {
+        modal: true
+        anchors.centerIn: parent
+        width: 420
+        padding: 20
+        background: Rectangle { color: t.card; radius: 12; border.color: t.border }
+        header: Label {
+            text: parent.title
+            padding: 20
+            bottomPadding: 0
+            font.pixelSize: 18
+            font.weight: Font.DemiBold
+            color: t.text
+        }
+    }
+
+    Dialog_ {
+        id: forgetDialog
+        title: "¿Olvidar los Wiimotes?"
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 16
+            Sub {
+                Layout.fillWidth: true
+                text: "Windows los borra de su lista. Para volver a usarlos habrá que emparejarlos otra vez con el botón rojo SYNC."
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SoftButton { text: "Cancelar"; onClicked: forgetDialog.close() }
+                AccentButton { text: "Olvidar"; onClicked: { app.forget(); forgetDialog.close() } }
+            }
+        }
+    }
+
+    Dialog_ {
+        id: newDialog
+        title: "Nuevo perfil"
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            Sub { Layout.fillWidth: true; text: "Empieza como una copia de «" + app.editProfile + "»." }
+            TextField {
+                id: newName
+                Layout.fillWidth: true
+                placeholderText: "Nombre (p. ej. el juego)"
+                color: t.text
+                onAccepted: createBtn.clicked()
+            }
+            Label { id: newError; color: t.danger; visible: text !== "" }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SoftButton { text: "Cancelar"; onClicked: newDialog.close() }
+                AccentButton {
+                    id: createBtn
+                    text: "Crear"
+                    onClicked: {
+                        newError.text = app.newProfile(newName.text)
+                        if (newError.text === "") newDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog_ {
+        id: deleteDialog
+        title: "¿Borrar el perfil?"
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 16
+            Sub { Layout.fillWidth: true; text: "Se borra «" + app.editProfile + "». No se puede deshacer." }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SoftButton { text: "Cancelar"; onClicked: deleteDialog.close() }
+                AccentButton { text: "Borrar"; onClicked: { app.deleteProfile(app.editProfile); deleteDialog.close() } }
+            }
+        }
+    }
+
+    // Aviso breve abajo (toast)
+    Rectangle {
+        id: toast
+        property alias text: toastText.text
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: toastText.implicitWidth + 32
+        height: 40
+        radius: 20
+        color: t.dark ? "#f0f0f0" : "#2b2b2b"
+        opacity: 0
+        Label { id: toastText; anchors.centerIn: parent; color: t.dark ? "#1b1b1b" : "#ffffff" }
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Timer { id: toastTimer; interval: 2600; onTriggered: toast.opacity = 0 }
+    }
+
+    Connections {
+        target: app
+        function onToast(text) {
+            toast.text = text
+            toast.opacity = 1
+            toastTimer.restart()
+        }
+    }
+}

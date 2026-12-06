@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 AlexDev07
+"""Ventana de Wii Gamepad en Windows (PySide6 + QML).
+
+Es el programa entero: corre el puente de wii_windows.py en otro hilo y muestra los mandos,
+los perfiles, el modo mouse y el registro. Al cerrar la ventana sigue en la bandeja del
+sistema; para salir, «Salir» en el menú del ícono. Los cambios se guardan en config.json,
+que el puente vuelve a leer solo.
+
+    python wii_windows_gui.py               # abre la ventana
+    python wii_windows_gui.py --minimizado  # arranca en la bandeja (al iniciar Windows)
+
+Fuera de Windows abre una vista de prueba con mandos de mentira, para ver el diseño.
+"""
+import argparse
+import copy
+import os
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QLockFile, QObject, QTimer, QUrl, Property, Signal, Slot
+from PySide6.QtGui import QAction, QFontDatabase, QGuiApplication, QIcon, QPalette
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+import wii_gamepad as wg
+import wii_windows as ww
+import wii_windows_pair as wp
+from wii_news import VERSION
+
+BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+QML = BASE / "qml" / "Main.qml"
+ICONO = BASE / "wii-gamepad.svg"
+EN_WINDOWS = sys.platform == "win32"
+CLAVE_INICIO = r"Software\Microsoft\Windows\CurrentVersion\Run"
+NOMBRE_INICIO = "Wii Gamepad"
+MAX_REGISTRO = 200_000  # caracteres del registro que se muestran en la ventana
+
+
+# --- el puente, en otro hilo ------------------------------------------------------------
+
+class Motor:
+    """El puente de wii_windows.py corriendo en otro hilo, con su emparejador."""
+
+    def __init__(self, config):
+        self.config = config
+        self.bridge = self.emparejador = self.hilo = None
+        self.error = self.aviso = ""
+
+    def arrancar(self):
+        try:
+            import vgamepad  # noqa: F401
+            pad = ww.PadWindows(1)
+        except Exception as err:
+            self.error = (f"No se pudo crear el mando de Xbox virtual ({err}). Falta el driver ViGEmBus: "
+                          "vuelve a instalar Wii Gamepad.")
+            print(self.error)
+            return
+        hid, setupapi, kernel32 = wp.cargar_hid()
+        self.bridge = ww.BridgeWindows(pad, ww.MouseWindows(), self.config,
+                                       rutas=lambda: wp.rutas_hid(hid, setupapi),
+                                       abrir=lambda ruta: wp.abrir_wiimote(hid, kernel32, ruta),
+                                       esperar=ww.esperar_windows(kernel32))
+        try:
+            api = wp.cargar_api()
+            if next(wp.radios(api), None):
+                self.emparejador = ww.Emparejador(api)
+            else:
+                self.aviso = "El Bluetooth está apagado: enciéndelo para usar los Wiimotes."
+        except OSError as err:
+            self.aviso = f"No se pudo usar el Bluetooth de Windows ({err})."
+        self.hilo = threading.Thread(target=self._correr, name="puente", daemon=True)
+        self.hilo.start()
+        print("Esperando los Wiimotes (pulsa cualquier botón del mando)...")
+
+    def _correr(self):
+        try:
+            self.bridge.run()
+        except Exception:
+            traceback.print_exc()
+            self.error = "El puente se detuvo por un error. Mira el registro y reinicia Wii Gamepad."
+        finally:
+            try:
+                self.bridge.close()
+            except Exception:
+                traceback.print_exc()
+
+    def conoce_wiimotes(self):
+        return bool(self.emparejador and list(wp.wiimotes(self.emparejador.api, 0)))
+
+    def emparejar(self):
+        if self.emparejador:
+            self.emparejador.empezar()
+        else:
+            print(self.aviso or "No se puede emparejar sin Bluetooth.")
+
+    def emparejando(self):
+        return bool(self.emparejador and self.emparejador.ocupado())
+
+    def olvidar(self):
+        if not self.emparejador:
+            return
+        api = self.emparejador.api
+        threading.Thread(target=lambda: print(f"Wiimotes olvidados: {wp.quitar(api, lambda d: d.fRemembered)}"),
+                         daemon=True).start()
+
+    def jugadores(self):
+        if not self.bridge:
+            return []
+        try:
+            players = sorted(list(self.bridge.players.values()), key=lambda p: p.number)
+        except RuntimeError:  # el diccionario cambió mientras se copiaba: la próxima vez
+            return None
+        return [{"number": p.number, "name": p.label, "profile": p.profile_name,
+                 "battery": -1 if p.battery_level is None else int(p.battery_level),
+                 "nunchuk": wg.NUNCHUK in p.extras, "classic": wg.CLASSIC in p.extras,
+                 "mouse": bool(p.mouse_mode)} for p in players]
+
+    def detener(self):
+        if self.bridge:
+            self.bridge.salir = True
+        if self.hilo:
+            self.hilo.join(3)
+
+
+class MotorDemo(Motor):
+    """Fuera de Windows: mandos de mentira para ver la ventana."""
+
+    def arrancar(self):
+        self.aviso = "Vista de prueba: fuera de Windows no se usan Wiimotes de verdad."
+        self._busca_hasta = 0.0
+
+    def emparejar(self):
+        print("Buscando Wiimotes: pulsa el botón rojo SYNC...")
+        self._busca_hasta = time.monotonic() + 4
+
+    def emparejando(self):
+        return time.monotonic() < self._busca_hasta
+
+    def conoce_wiimotes(self):
+        return True
+
+    def olvidar(self):
+        print("Wiimotes olvidados: 0")
+
+    def jugadores(self):
+        cfg = wg.load_config(self.config)
+        return [{"number": 1, "name": "Jugador 1", "profile": cfg["active"], "battery": 78,
+                 "nunchuk": True, "classic": False, "mouse": False},
+                {"number": 2, "name": "Jugador 2", "profile": cfg["active"], "battery": 15,
+                 "nunchuk": False, "classic": True, "mouse": True}]
+
+    def detener(self):
+        pass
+
+
+# --- registro --------------------------------------------------------------------------
+
+class FlujoVentana:
+    """Copia lo que se escribe en la consola a la ventana (desde cualquier hilo)."""
+
+    def __init__(self, destino, cola, cerrojo):
+        self.destino, self.cola, self.cerrojo = destino, cola, cerrojo
+
+    def write(self, texto):
+        if self.destino:
+            try:
+                self.destino.write(texto)
+            except (OSError, ValueError):
+                pass
+        with self.cerrojo:
+            self.cola.append(texto)
+        return len(texto)
+
+    def flush(self):
+        if self.destino:
+            try:
+                self.destino.flush()
+            except (OSError, ValueError):
+                pass
+
+    def isatty(self):
+        return False
+
+
+# --- lo que ve QML ---------------------------------------------------------------------
+
+def opciones(d):
+    return [{"id": k, "label": v} for k, v in d.items()]
+
+
+class App(QObject):
+    """El objeto «app» de Main.qml."""
+
+    playersChanged = Signal()
+    configChanged = Signal()
+    pairingChanged = Signal()
+    statusChanged = Signal()
+    logChanged = Signal()
+    themeChanged = Signal()
+    startupChanged = Signal()
+    toast = Signal(str)
+
+    def __init__(self, motor, config, ruta_registro=None):
+        super().__init__()
+        self.motor, self.config, self.ruta_registro = motor, config, ruta_registro
+        self.cfg = wg.load_config(config)
+        self._edit = self.cfg["active"]
+        self._players, self._pairing, self._log = [], False, ""
+        self._cola, self._cerrojo = [], threading.Lock()
+        self._timer = QTimer(self, interval=300)
+        self._timer.timeout.connect(self._sondear)
+        self._timer.start()
+        hints = QGuiApplication.styleHints()
+        hints.colorSchemeChanged.connect(lambda *_: self.themeChanged.emit())
+        families = set(QFontDatabase.families())
+        self._icon_font = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in families), "")
+
+    def capturar_consola(self):
+        sys.stdout = FlujoVentana(sys.stdout, self._cola, self._cerrojo)
+        sys.stderr = FlujoVentana(sys.stderr, self._cola, self._cerrojo)
+
+    def _sondear(self):
+        players = self.motor.jugadores()
+        if players is not None and players != self._players:
+            self._players = players
+            self.playersChanged.emit()
+        pairing = self.motor.emparejando()
+        if pairing != self._pairing:
+            self._pairing = pairing
+            self.pairingChanged.emit()
+        with self._cerrojo:
+            nuevo, self._cola[:] = "".join(self._cola), []
+        if nuevo:
+            self._log = (self._log + nuevo)[-MAX_REGISTRO:]
+            self.logChanged.emit()
+        self.statusChanged.emit()
+
+    def _guardar(self):
+        wg.save_config(self.cfg, self.config)
+        self.configChanged.emit()
+
+    # --- tema
+    forzar_oscuro = False  # --oscuro: para las capturas, donde no hay tema del sistema
+
+    @Property(bool, notify=themeChanged)
+    def dark(self):
+        from PySide6.QtCore import Qt
+        return self.forzar_oscuro or QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+
+    @Property(str, notify=themeChanged)
+    def accent(self):
+        color = QGuiApplication.palette().color(QPalette.ColorRole.Accent)
+        return color.name() if color.isValid() and EN_WINDOWS else "#3b82f6"
+
+    @Property(str, constant=True)
+    def iconFont(self):
+        return self._icon_font
+
+    @Property(str, constant=True)
+    def version(self):
+        return VERSION
+
+    @Property(str, constant=True)
+    def iconUrl(self):
+        return QUrl.fromLocalFile(str(ICONO)).toString()
+
+    # --- mandos
+    @Property("QVariantList", notify=playersChanged)
+    def players(self):
+        return self._players
+
+    @Property(bool, notify=pairingChanged)
+    def pairing(self):
+        return self._pairing
+
+    @Property(str, notify=statusChanged)
+    def error(self):
+        return self.motor.error
+
+    @Property(str, notify=statusChanged)
+    def notice(self):
+        return self.motor.aviso
+
+    @Slot()
+    def pair(self):
+        self.motor.emparejar()
+        self._sondear()
+
+    @Slot()
+    def forget(self):
+        self.motor.olvidar()
+        self.toast.emit("Wiimotes olvidados: vuelve a emparejarlos con el botón rojo SYNC")
+
+    # --- perfiles
+    @Property("QVariantList", notify=configChanged)
+    def profiles(self):
+        return list(self.cfg["profiles"])
+
+    def _get_active(self):
+        return self.cfg["active"]
+
+    def _set_active(self, name):
+        if name in self.cfg["profiles"] and name != self.cfg["active"]:
+            self.cfg["active"] = name
+            self._guardar()
+            self.toast.emit(f"Perfil en uso: {name}")
+
+    activeProfile = Property(str, _get_active, _set_active, notify=configChanged)
+
+    def _get_edit(self):
+        return self._edit if self._edit in self.cfg["profiles"] else self.cfg["active"]
+
+    def _set_edit(self, name):
+        if name in self.cfg["profiles"]:
+            self._edit = name
+            self.configChanged.emit()
+
+    editProfile = Property(str, _get_edit, _set_edit, notify=configChanged)
+
+    @Property("QVariantList", constant=True)
+    def targetOptions(self):
+        return opciones(wg.TARGETS)
+
+    @Property("QVariantList", constant=True)
+    def stickOptions(self):
+        return opciones(wg.STICK_TARGETS)
+
+    @Property("QVariantList", notify=configChanged)
+    def buttonSections(self):
+        botones = self.cfg["profiles"][self._get_edit()]["buttons"]
+        fila = lambda src: {"source": src, "label": wg.source_label(src), "target": botones.get(src, "none")}  # noqa: E731
+        return [{"title": "Wiimote", "rows": [fila(s) for s in wg.WIIMOTE_SOURCES]},
+                {"title": "Nunchuk", "rows": [fila(s) for s in wg.NUNCHUK_SOURCES]},
+                {"title": "Classic Controller", "rows": [fila(s) for s in wg.CLASSIC_SOURCES]}]
+
+    @Property("QVariantList", notify=configChanged)
+    def stickRows(self):
+        p = self.cfg["profiles"][self._get_edit()]
+        return [{"key": k, "label": label, "target": p.get(k, "none")}
+                for k, label in (("nunchuk_stick", "Stick del Nunchuk"), ("classic_lstick", "Stick izquierdo del Classic"),
+                                 ("classic_rstick", "Stick derecho del Classic"))]
+
+    @Slot(str, str)
+    def setButton(self, source, target):
+        botones = self.cfg["profiles"][self._get_edit()]["buttons"]
+        if target in wg.TARGETS and botones.get(source) != target:
+            botones[source] = target
+            self._guardar()
+
+    @Slot(str, str)
+    def setStick(self, key, target):
+        p = self.cfg["profiles"][self._get_edit()]
+        if target in wg.STICK_TARGETS and p.get(key) != target:
+            p[key] = target
+            self._guardar()
+
+    @Slot(str, result=str)
+    def newProfile(self, name):
+        """Copia el perfil que se está editando con otro nombre. Devuelve el error o ""."""
+        name = name.strip()
+        if not name:
+            return "Escribe un nombre"
+        if name in self.cfg["profiles"]:
+            return "Ya hay un perfil con ese nombre"
+        self.cfg["profiles"][name] = copy.deepcopy(self.cfg["profiles"][self._get_edit()])
+        self._edit = name
+        self._guardar()
+        self.toast.emit(f"Perfil «{name}» creado")
+        return ""
+
+    @Slot(str)
+    def deleteProfile(self, name):
+        if name not in self.cfg["profiles"] or len(self.cfg["profiles"]) <= 1:
+            return
+        del self.cfg["profiles"][name]
+        if self.cfg["active"] == name:
+            self.cfg["active"] = next(iter(self.cfg["profiles"]))
+        self._guardar()
+        self.toast.emit(f"Perfil «{name}» borrado")
+
+    # --- modo mouse
+    @Property("QVariantList", constant=True)
+    def mouseComboOptions(self):
+        return [{"id": k, "label": v[1]} for k, v in wg.MOUSE_COMBOS.items()]
+
+    @Property("QVariantList", constant=True)
+    def mouseMoveOptions(self):
+        # En Windows aún no se lee el Motion Plus: sin giroscopio.
+        return [{"id": k, "label": v} for k, v in wg.MOUSE_MOVES.items() if k != "gyro"]
+
+    @Property("QVariantList", constant=True)
+    def mouseActionOptions(self):
+        return [{"id": k, "label": v[1]} for k, v in wg.MOUSE_ACTIONS.items()]
+
+    def _get_combo(self):
+        return self.cfg["mouse_combo"]
+
+    def _set_combo(self, value):
+        if value in wg.MOUSE_COMBOS and value != self.cfg["mouse_combo"]:
+            self.cfg["mouse_combo"] = value
+            self._guardar()
+
+    mouseCombo = Property(str, _get_combo, _set_combo, notify=configChanged)
+
+    def _get_move(self):
+        return self.cfg["mouse"]["move"]
+
+    def _set_move(self, value):
+        if value in wg.MOUSE_MOVES and value != self.cfg["mouse"]["move"]:
+            self.cfg["mouse"]["move"] = value
+            self._guardar()
+
+    mouseMove = Property(str, _get_move, _set_move, notify=configChanged)
+
+    def _get_speed(self):
+        return float(self.cfg["mouse"]["speed"])
+
+    def _set_speed(self, value):
+        value = round(float(value), 2)
+        if value != self.cfg["mouse"]["speed"]:
+            self.cfg["mouse"]["speed"] = value
+            self._guardar()
+
+    mouseSpeed = Property(float, _get_speed, _set_speed, notify=configChanged)
+
+    @Property("QVariantList", notify=configChanged)
+    def mouseRows(self):
+        botones = self.cfg["mouse"]["buttons"]
+        return [{"source": s, "label": wg.source_label(s), "action": botones.get(s, "none")}
+                for s in wg.WIIMOTE_SOURCES + wg.NUNCHUK_SOURCES]
+
+    @Slot(str, str)
+    def setMouseButton(self, source, action):
+        botones = self.cfg["mouse"]["buttons"]
+        if action in wg.MOUSE_ACTIONS and botones.get(source) != action:
+            botones[source] = action
+            self._guardar()
+
+    # --- ajustes
+    def _get_rumble(self):
+        return bool(self.cfg["rumble"])
+
+    def _set_rumble(self, value):
+        if bool(value) != self.cfg["rumble"]:
+            self.cfg["rumble"] = bool(value)
+            self._guardar()
+
+    rumble = Property(bool, _get_rumble, _set_rumble, notify=configChanged)
+
+    def _get_startup(self):
+        return inicio_con_windows()
+
+    def _set_startup(self, value):
+        if not poner_inicio_con_windows(bool(value)):
+            self.toast.emit("No se pudo cambiar el inicio con Windows")
+        self.startupChanged.emit()
+
+    startWithWindows = Property(bool, _get_startup, _set_startup, notify=startupChanged)
+
+    # --- registro
+    @Property(str, notify=logChanged)
+    def log(self):
+        return self._log
+
+    @Slot()
+    def copyLog(self):
+        QGuiApplication.clipboard().setText(self._log)
+        self.toast.emit("Registro copiado")
+
+    @Slot()
+    def openLogFolder(self):
+        if self.ruta_registro and EN_WINDOWS:
+            os.startfile(str(Path(self.ruta_registro).parent))
+
+    @Slot()
+    def dumpThreads(self):
+        ww.volcar_hilos(getattr(self, "archivo_registro", None))
+        self.toast.emit("Diagnóstico anotado en el registro")
+
+    @Slot(str)
+    def openUrl(self, url):
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(url))
+
+    @Slot()
+    def quit(self):
+        QApplication.instance().quit()
+
+
+# --- inicio con Windows ------------------------------------------------------------------
+
+def orden_de_inicio():
+    exe = sys.executable
+    if getattr(sys, "frozen", False):
+        return f'"{exe}" --minimizado'
+    pythonw = Path(exe).with_name("pythonw.exe")
+    return f'"{pythonw if pythonw.exists() else exe}" "{Path(__file__).resolve()}" --minimizado'
+
+
+def inicio_con_windows():
+    if not EN_WINDOWS:
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLAVE_INICIO) as clave:
+            winreg.QueryValueEx(clave, NOMBRE_INICIO)
+            return True
+    except OSError:
+        return False
+
+
+def poner_inicio_con_windows(activar):
+    if not EN_WINDOWS:
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLAVE_INICIO, 0, winreg.KEY_SET_VALUE) as clave:
+            if activar:
+                winreg.SetValueEx(clave, NOMBRE_INICIO, 0, winreg.REG_SZ, orden_de_inicio())
+            else:
+                try:
+                    winreg.DeleteValue(clave, NOMBRE_INICIO)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
+# --- arranque ------------------------------------------------------------------------------
+
+def bandeja(app, ventana, motor):
+    """El ícono de la bandeja: abrir la ventana, emparejar y salir."""
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        return None
+    icono = QSystemTrayIcon(app.windowIcon(), app)
+    icono.setToolTip("Wii Gamepad")
+    menu = QMenu()
+    for texto, accion in (("Abrir Wii Gamepad", lambda: mostrar(ventana)),
+                          ("Emparejar un Wiimote", motor.emparejar), (None, None), ("Salir", app.quit)):
+        if texto is None:
+            menu.addSeparator()
+            continue
+        a = QAction(texto, menu)
+        a.triggered.connect(accion)
+        menu.addAction(a)
+    icono.setContextMenu(menu)
+    icono.activated.connect(lambda razon: razon == QSystemTrayIcon.ActivationReason.Trigger and mostrar(ventana))
+    icono._menu = menu  # que no lo libere el recolector
+    icono.show()
+    return icono
+
+
+def mostrar(ventana):
+    ventana.show()
+    ventana.raise_()
+    ventana.requestActivate()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Wii Gamepad para Windows (ventana)")
+    parser.add_argument("--config", type=Path, default=wg.CONFIG, help=argparse.SUPPRESS)
+    parser.add_argument("--minimizado", action="store_true", help="arrancar en la bandeja del sistema")
+    parser.add_argument("--captura", metavar="PNG", help=argparse.SUPPRESS)  # pruebas: guarda la ventana
+    parser.add_argument("--pagina", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--oscuro", action="store_true", help=argparse.SUPPRESS)  # pruebas: tema oscuro
+    args = parser.parse_args(argv)
+    # Empaquetado sin consola no hay stdout: que los print no fallen antes de abrir el registro.
+    sys.stdout = sys.stdout or open(os.devnull, "w", encoding="utf-8")
+    sys.stderr = sys.stderr or open(os.devnull, "w", encoding="utf-8")
+
+    QQuickStyle.setStyle("Basic")
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("Wii Gamepad")
+    app.setOrganizationName("AlexDev07")
+    app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(QIcon(str(ICONO)))
+    if args.oscuro:
+        from PySide6.QtCore import Qt
+        QGuiApplication.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+
+    candado = QLockFile(str(Path(os.environ.get("TEMP") or "/tmp") / "wii-gamepad-ventana.lock"))
+    if not args.captura and not candado.tryLock(100):
+        print("Wii Gamepad ya está abierto (mira en la bandeja del sistema).")
+        return 0
+
+    ruta_registro, archivo = (ww.abrir_registro() if EN_WINDOWS else (None, None))
+    motor = (Motor if EN_WINDOWS else MotorDemo)(args.config)
+    backend = App(motor, args.config, ruta_registro)
+    backend.archivo_registro = archivo
+    backend.forzar_oscuro = args.oscuro
+    backend.capturar_consola()
+    if ruta_registro:
+        print(f"Registro: {ruta_registro}")
+    print(f"Configuración: {args.config}")
+
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("app", backend)
+    engine.load(QUrl.fromLocalFile(str(QML)))
+    if not engine.rootObjects():
+        print("No se pudo cargar la ventana (Main.qml)")
+        return 1
+    ventana = engine.rootObjects()[0]
+    ventana.setProperty("page", args.pagina)
+
+    motor.arrancar()
+    if args.captura:
+        backend._sondear()
+        ventana.show()
+
+        def capturar():
+            ventana.grabWindow().save(args.captura)
+            app.quit()
+        QTimer.singleShot(1200, capturar)
+        return app.exec()
+
+    icono = bandeja(app, ventana, motor)
+    if icono:
+        avisado = []
+
+        def al_cerrar():
+            if not avisado:
+                avisado.append(True)
+                icono.showMessage("Wii Gamepad sigue funcionando",
+                                  "Los Wiimotes siguen conectados. Para salir, usa el ícono de la bandeja.",
+                                  QSystemTrayIcon.MessageIcon.Information, 4000)
+        ventana.closing.connect(lambda *_: al_cerrar())
+    else:
+        app.setQuitOnLastWindowClosed(True)
+    if not args.minimizado or not icono:
+        mostrar(ventana)
+    if motor.emparejador and not motor.conoce_wiimotes():
+        motor.emparejar()  # la primera vez: que empiece a buscar solo
+    codigo = app.exec()
+    motor.detener()
+    return codigo
+
+
+def main_empaquetado():
+    try:
+        sys.exit(main())
+    except Exception:
+        traceback.print_exc()
+        raise
+
+
+if __name__ == "__main__":
+    main_empaquetado() if getattr(sys, "frozen", False) else sys.exit(main())

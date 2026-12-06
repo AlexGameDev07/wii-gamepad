@@ -50,10 +50,12 @@ Source: "{#ViGEm}"; DestDir: "{tmp}"; DestName: "ViGEmBusSetup_x64.msi"; Flags: 
 
 [Icons]
 Name: "{group}\Wii Gamepad"; Filename: "{app}\WiiGamepad.exe"; WorkingDir: "{app}"
-Name: "{group}\Ver los Wiimotes emparejados"; Filename: "{cmd}"; Parameters: "/k ""{app}\WiiGamepad.exe"" --estado"; WorkingDir: "{app}"; IconFilename: "{app}\WiiGamepad.exe"
-Name: "{group}\Olvidar los Wiimotes emparejados"; Filename: "{cmd}"; Parameters: "/k ""{app}\WiiGamepad.exe"" --olvidar"; WorkingDir: "{app}"; IconFilename: "{app}\WiiGamepad.exe"
 Name: "{group}\Desinstalar Wii Gamepad"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Wii Gamepad"; Filename: "{app}\WiiGamepad.exe"; WorkingDir: "{app}"; Tasks: escritorio
+
+[Registry]
+; «Abrir al iniciar Windows» (lo pone la ventana): se quita al desinstalar.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Wii Gamepad"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\ViGEmBusSetup_x64.msi"" /qn /norestart"; StatusMsg: "Instalando el driver del mando virtual (ViGEmBus)..."; Flags: waituntilterminated; Check: FaltaViGEmBus

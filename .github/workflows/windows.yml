@@ -22,12 +22,13 @@ jobs:
           python-version: "3.12"
 
       - name: Dependencias
-        run: python -m pip install --upgrade pip vgamepad pyinstaller
+        run: python -m pip install --upgrade pip vgamepad pyinstaller PySide6-Essentials
 
       - name: Pruebas
         run: |
           python tests/test_windows_pair.py
           python tests/test_windows_bridge.py
+          python tests/test_windows_gui.py
 
       - name: Versión y rutas
         id: info
@@ -46,16 +47,29 @@ jobs:
 
       - name: Programa (PyInstaller)
         run: >
-          pyinstaller --noconfirm --clean --console --name WiiGamepad
+          pyinstaller --noconfirm --clean --windowed --name WiiGamepad
           --icon packaging/windows/wii-gamepad.ico
+          --add-data "qml;qml" --add-data "wii-gamepad.svg;."
           --collect-binaries vgamepad --collect-data vgamepad
-          --hidden-import vgamepad.win.virtual_gamepad
-          wii_windows.py
+          --hidden-import vgamepad.win.virtual_gamepad --hidden-import PySide6.QtSvg
+          wii_windows_gui.py
 
-      - name: Comprobar que el programa arranca
+      - name: Comprobar que la ventana abre (capturas)
+        timeout-minutes: 5
         run: |
-          dist\WiiGamepad\WiiGamepad.exe --perfiles
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force capturas | Out-Null
+          foreach ($c in @(@("0", ""), @("1", ""), @("0", "--oscuro"), @("2", "--oscuro"))) {
+            $png = "$pwd\capturas\pagina$($c[0])$($c[1]).png"
+            $argumentos = @("--captura", $png, "--pagina", $c[0]) + @($c[1] | Where-Object { $_ })
+            Start-Process dist\WiiGamepad\WiiGamepad.exe -ArgumentList $argumentos -Wait
+            if (-not (Test-Path $png)) { Write-Error "No se generó $png"; exit 1 }
+          }
+          Get-Content "$env:LOCALAPPDATA\Wii Gamepad\registro.txt" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capturas
+          path: capturas/
 
       - name: Instalador (Inno Setup)
         run: |
