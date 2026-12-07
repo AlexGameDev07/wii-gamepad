@@ -52,6 +52,11 @@ cd wii-gamepad
 | `--service` | Also starts the bridge when the Wiimote turns on and stops it when it turns off |
 | `--uninstall` | Removes everything (system packages stay installed) |
 
+**Updating:** when a new version comes out, the window shows it under the bell. Click
+**Actualizar** (update), type your password and it installs by itself, keeping your profiles
+(it can be turned off in Preferences). If you installed it from the AUR, update with your
+package manager.
+
 The installer detects your distro, installs packages, enables Bluetooth and loads the kernel
 modules. If the distro has no `python3-evdev` package, it builds it with pip in an isolated
 environment.
@@ -78,11 +83,12 @@ Wayland.
    `pair XX:XX:...`, `trust XX:XX:...` and `connect XX:XX:...`.
 4. Mark it as **trusted**: from then on pressing 1+2 is enough to reconnect.
 
-You can also do it from the window (☰ menu → **Emparejar un Wiimote…**) or with
-`python3 wii_pair.py`.
+You can also do it from the window: **Emparejar un Wiimote** in the sidebar (or ☰ menu →
+**Emparejar un Wiimote…**), or with `python3 wii_pair.py`. If Bluetooth is off the window
+offers to turn it on, and at the end it asks you to name the Wiimote.
 
 **Used it on a Wii and 1+2 no longer connects?** Syncing it with the console makes the key
-saved on the PC useless. On the Wiimote's page, click **Reemparejar** and press the red SYNC
+saved on the PC useless. On the Wiimote's page, click **Reemparejar** (shown at the top while it's disconnected) and press the red SYNC
 button: it forgets the old pairing and makes a new one, keeping its name and profile
 (from a terminal: `python3 wii_pair.py XX:XX:...`).
 
@@ -96,7 +102,8 @@ button: it forgets the old pairing and makes a new one, keeping its name and pro
 3. Open **Wii Gamepad** from the app menu (`wii-gamepad-config`).
 
 The sidebar lists the connected Wiimotes (player number and battery) and the profiles. Each
-Wiimote's page sets its profile and name, tests rumble and shows its virtual controller live;
+Wiimote's page sets its profile and name, tests rumble and shows it drawn live (alone, with Nunchuk or with the Classic), lighting up
+each button you press;
 each profile's page chooses which Xbox button every button maps to, Steam style: the controller
 is drawn with a label on each button; click the label or the button in the drawing to change it.
 **Configurar con tu mando** (set up with your controller) works like Steam: an Xbox button lights
@@ -177,7 +184,8 @@ Classic, left click is its b button, not B.
 
 In mouse mode, entering a text field shows a keyboard at the bottom of the screen (button 2 also
 toggles it). It never steals focus from the field: pick keys with the D-pad or stick, A types,
-B deletes, C closes, Z is shift, 1 is space and 2 is Enter. It types correctly with your keyboard
+B deletes, C closes, Z is shift, 1 is space, 2 is Enter and Home (or the «atajos» key) shows
+every mouse-mode button and combination as a reminder. It types correctly with your keyboard
 layout (latam, es, us…) because it reads it from the desktop. Text fields are detected through
 desktop accessibility (AT-SPI); for Firefox and Chrome run
 `gsettings set org.gnome.desktop.interface toolkit-accessibility true` and restart the browser.
