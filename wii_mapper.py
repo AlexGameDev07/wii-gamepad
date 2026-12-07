@@ -901,7 +901,7 @@ class ButtonEditor(Gtk.Box):
             first = first or b
             b.connect("toggled", lambda b, key=key: b.get_active() and self.set_layout(key))
             self.switcher.append(b)
-        setup = Gtk.Button(child=Adw.ButtonContent(icon_name="input-gaming-symbolic", label="Configurar con tu mando"),
+        setup = Gtk.Button(child=Adw.ButtonContent(icon_name="wii-input-gaming-symbolic", label="Configurar con tu mando"),
                            css_classes=["suggested-action"], valign=Gtk.Align.CENTER)
         setup.connect("clicked", lambda _b: self.run_setup())
         top = Gtk.Box(spacing=12)
@@ -1114,7 +1114,7 @@ class LearnDialog(Adw.Dialog):
         return box
 
     def build_waiting(self):
-        self.wait_page = Adw.StatusPage(icon_name="input-gaming-symbolic")
+        self.wait_page = Adw.StatusPage(icon_name="wii-input-gaming-symbolic")
         self.wait_button = Gtk.Button(label="Iniciar el puente", css_classes=["pill", "suggested-action"],
                                       halign=Gtk.Align.CENTER)
         self.wait_button.connect("clicked", lambda _b: self.start_bridge and self.start_bridge())
@@ -1122,7 +1122,7 @@ class LearnDialog(Adw.Dialog):
         return self.wait_page
 
     def build_summary(self):
-        page = Adw.StatusPage(icon_name="emblem-ok-symbolic", title="¡Listo!")
+        page = Adw.StatusPage(icon_name="wii-object-select-symbolic", title="¡Listo!")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.summary = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
         box.append(self.summary)
@@ -1236,7 +1236,7 @@ class LearnDialog(Adw.Dialog):
         self.done[self.index] = (label, physical_name(src))
         self.on_change(src)
         self.busy = True
-        self.result.set_label(f"✓ {physical_name(src)} → {label}")
+        self.result.set_label(f"Listo: {physical_name(src)} → {label}")
         self.result.add_css_class("success")
         GLib.timeout_add(self.SETTLE, lambda: self.go(self.index + 1) and False)
 
