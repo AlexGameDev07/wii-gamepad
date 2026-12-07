@@ -25,6 +25,7 @@ package() {
         wii_keyboard.py wii_speaker.py wii_news.py wii_mapper.py wii_pair.py wii-gamepad.svg
     install -Dm644 -t "$pkgdir$data/sonidos" sonidos/*
     install -Dm644 -t "$pkgdir$data/bocina" bocina/*.s8
+    install -Dm644 -t "$pkgdir$data/iconos" iconos/*
     install -Dm644 wii-gamepad.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/wii-gamepad.svg"
     install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE sonidos/LICENSE-Kenney.txt
     install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md README.en.md

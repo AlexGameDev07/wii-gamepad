@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import wii_pair as wp  # noqa: E402
 
+wp.LOG = None  # las pruebas no escriben en el log del usuario
+
 MANDO = "D8:6B:F7:EC:72:19"
 OTRO = "41:42:A8:62:D2:84"
 P = "\x1b[0;94m[bluetoothctl]> \x1b[0m"
@@ -87,6 +89,8 @@ def bien(mac=MANDO, sin_nombre=False):
         "scan on": ["Discovery started"] + scan,
         f"pair {mac}": [f"Attempting to pair with {mac}", f"[CHG] Device {mac} Paired: yes", "Pairing successful"],
         f"trust {mac}": [f"Changing {mac} trust succeeded"],
+        f"info {mac}": [f"Device {mac} (public)", "\tPaired: yes",
+                        "\tUUID: Human Interface Device... (00001124-0000-1000-8000-00805f9b34fb)"],
         f"connect {mac}": [f"Attempting to connect to {mac}", "Connection successful"],
     }
 
@@ -117,6 +121,7 @@ class Emparejar(unittest.TestCase):
         self.assertTrue(ok, info)
         self.assertEqual(info, MANDO)
         hechas = [o for o in orders if o.split()[0] in ("remove", "pair", "trust", "connect")]
+        self.assertIn(f"info {MANDO}", orders)
         self.assertEqual(hechas, [f"remove {MANDO}", f"pair {MANDO}", f"trust {MANDO}", f"connect {MANDO}"])
         self.assertIn(wp.SYNC_HINT, textos)
         self.assertEqual(orders[-1], "quit")
@@ -133,6 +138,25 @@ class Emparejar(unittest.TestCase):
         ok, info, _, _ = correr(r, MANDO)
         self.assertFalse(ok)
         self.assertIn("1+2", info)
+
+    def test_sin_hid_no_dice_que_basta_1_2(self):
+        """Lo que pasó de verdad: se empareja, pero el Wiimote se apaga antes de dar su HID."""
+        r = bien()
+        r[f"info {MANDO}"] = [f"Device {MANDO} (public)", "\tPaired: yes",
+                              f"[CHG] Device {OTRO} UUIDs: 00001124-0000-1000-8000-00805f9b34fb"]
+        r[f"connect {MANDO}"] = ["Failed to connect: org.bluez.Error.Failed br-connection-profile-unavailable"]
+        ok, info, orders, _ = correr(r, MANDO, services_time=0.2)
+        self.assertFalse(ok)
+        self.assertIn("SYNC", info)
+        self.assertEqual(orders.count(f"connect {MANDO}"), 3)
+
+    def test_rechazado_explica_sync(self):
+        r = bien()
+        r[f"pair {MANDO}"] = ["Failed to pair: org.bluez.Error.AuthenticationRejected"]
+        ok, info, _, _ = correr(r, MANDO)
+        self.assertFalse(ok)
+        self.assertIn("SYNC", info)
+        self.assertNotIn("org.bluez", info)
 
     def test_ya_conectado(self):
         r = bien()
@@ -180,6 +204,68 @@ class Emparejar(unittest.TestCase):
         ok, info = wp.pair(MANDO, status=lambda _s: None, spawn=falta)
         self.assertFalse(ok)
         self.assertIn("BlueZ", info)
+
+
+class Adaptador(unittest.TestCase):
+    def run_con(self, salidas):
+        """run falso: cmd[0] (o 'cmd[0] cmd[1]') -> (código, texto)."""
+        hechas = []
+
+        def run(cmd, timeout=6):
+            hechas.append(cmd)
+            for clave in (" ".join(cmd[:3]), " ".join(cmd[:2]), cmd[0]):
+                if clave in salidas:
+                    v = salidas[clave]
+                    return v(hechas) if callable(v) else v
+            return 0, ""
+        return run, hechas
+
+    BIEN = {"rfkill list": (0, "2: hci0: Bluetooth\n\tSoft blocked: no\n\tHard blocked: no\n"),
+            "systemctl is-active": (0, "active\n"),
+            "bluetoothctl show": (0, "Controller 14:61:A4:47:2A:1C (public)\n\tPowered: yes\n")}
+
+    def test_ok(self):
+        run, _ = self.run_con(self.BIEN)
+        self.assertEqual(wp.adapter_status(run), wp.OK)
+
+    def test_apagado_y_encender(self):
+        estado = {"on": False}
+        salidas = dict(self.BIEN)
+        salidas["bluetoothctl show"] = lambda _h: (0, "Controller X\n\tPowered: " + ("yes" if estado["on"] else "no"))
+        salidas["bluetoothctl power on"] = lambda _h: (estado.update(on=True), (0, "Changing power on succeeded"))[1]
+        run, hechas = self.run_con(salidas)
+        self.assertEqual(wp.adapter_status(run), wp.APAGADO)
+        self.assertEqual(wp.turn_on(run=run, sleep=lambda _s: None), (True, ""))
+        self.assertIn(["bluetoothctl", "power", "on"], hechas)
+
+    def test_bloqueado_usa_rfkill(self):
+        estado = {"bloq": True}
+        salidas = dict(self.BIEN)
+        salidas["rfkill list"] = lambda _h: (0, f"Soft blocked: {'yes' if estado['bloq'] else 'no'}")
+        salidas["rfkill unblock"] = lambda _h: (estado.update(bloq=False), (0, ""))[1]
+        run, hechas = self.run_con(salidas)
+        self.assertEqual(wp.adapter_status(run), wp.BLOQUEADO)
+        self.assertTrue(wp.turn_on(run=run, sleep=lambda _s: None)[0])
+        self.assertIn(["rfkill", "unblock", "bluetooth"], hechas)
+
+    def test_bloqueo_fisico_no_se_puede(self):
+        salidas = dict(self.BIEN)
+        salidas["rfkill list"] = (0, "Soft blocked: no\n\tHard blocked: yes")
+        run, hechas = self.run_con(salidas)
+        self.assertEqual(wp.adapter_status(run), wp.BLOQUEO_FISICO)
+        ok, why = wp.turn_on(run=run, sleep=lambda _s: None)
+        self.assertFalse(ok)
+        self.assertIn("Fn", why)
+
+    def test_sin_servicio_pide_pkexec(self):
+        estado = {"activo": False}
+        salidas = dict(self.BIEN)
+        salidas["systemctl is-active"] = lambda _h: (0, "active") if estado["activo"] else (3, "inactive\n")
+        salidas["pkexec"] = lambda _h: (estado.update(activo=True), (0, ""))[1]
+        run, hechas = self.run_con(salidas)
+        self.assertEqual(wp.adapter_status(run), wp.SIN_SERVICIO)
+        self.assertTrue(wp.turn_on(run=run, sleep=lambda _s: None)[0])
+        self.assertEqual(hechas[[c[0] for c in hechas].index("pkexec")][:3], ["pkexec", "systemctl", "enable"])
 
 
 if __name__ == "__main__":

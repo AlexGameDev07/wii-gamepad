@@ -31,6 +31,11 @@ for arg in "$@"; do
         *) echo "Opción desconocida: $arg" >&2; exit 1 ;;
     esac
 done
+# Al actualizar sin --service no se pierde el arranque automático si ya estaba instalado:
+# si no, la regla udev se reescribe sin él y el puente deja de arrancar al conectar el Wiimote.
+if [ "$UNINSTALL" -eq 0 ] && [ "$WANT_SERVICE" -eq 0 ] && [ -f "$SERVICE_DIR/$APP.service" ]; then
+    WANT_SERVICE=1
+fi
 
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -216,6 +221,9 @@ install -m 644 "$SRC_DIR/$APP.svg" "$DATA_DIR/"  # icono de la ventana
 rm -rf "$DATA_DIR/sonidos"  # los incluidos se reemplazan; los del usuario están en ~/.config
 mkdir -p "$DATA_DIR/sonidos"
 [ -d "$SRC_DIR/sonidos" ] && cp -f "$SRC_DIR"/sonidos/* "$DATA_DIR/sonidos/" 2>/dev/null
+rm -rf "$DATA_DIR/iconos"  # iconos de la ventana (Adwaita con prefijo wii-)
+mkdir -p "$DATA_DIR/iconos"
+cp -f "$SRC_DIR"/iconos/* "$DATA_DIR/iconos/"
 mkdir -p "$DATA_DIR/bocina"
 cp -f "$SRC_DIR"/bocina/*.s8 "$DATA_DIR/bocina/" 2>/dev/null
 cat > "$BIN_DIR/$APP" <<EOF
