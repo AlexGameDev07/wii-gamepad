@@ -274,7 +274,8 @@ GLOBAL_OPTIONS = {"idle_timeout_min": 10, "recenter_combo": "B+Down", "rumble": 
                   "news": {"seen": "", "read": []},  # wii_news.py
                   # Por Wiimote (su MAC): {"name": ..., "profile": ...}; sin perfil usa "active".
                   "devices": {},
-                  "ui": {"animations": True, "theme": "system"}}
+                  "ui": {"animations": True, "theme": "system"},
+                  "check_updates": True}  # wii_update.py: avisar de versiones nuevas en GitHub
 IDLE_OPTIONS = {0: "Nunca", 5: "Tras 5 min", 10: "Tras 10 min", 15: "Tras 15 min", 20: "Tras 20 min",
                 30: "Tras 30 min"}
 IDLE_TIMEOUT_MIN = GLOBAL_OPTIONS["idle_timeout_min"]  # minutos sin uso antes de apagar (0 = nunca)

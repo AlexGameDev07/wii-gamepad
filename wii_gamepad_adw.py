@@ -29,6 +29,7 @@ import wii_gamepad as wg  # noqa: E402
 import wii_mapper as wm  # noqa: E402
 import wii_news as wn  # noqa: E402
 import wii_pair  # noqa: E402
+import wii_update  # noqa: E402
 
 APP_ID = "io.github.alexgamedev07.WiiGamepad"
 VERSION = wn.VERSION
@@ -1071,6 +1072,10 @@ class Preferences(Adw.PreferencesDialog):
             combo_row("Tema", THEMES, cfg["ui"]["theme"], set_ui("theme")),
             switch_row("Animaciones", cfg["ui"]["animations"], set_ui("animations"),
                        "Desactívalas si prefieres menos movimiento")))
+        general.add(group(
+            "Actualizaciones", f"Versión instalada: {VERSION}",
+            switch_row("Avisar de versiones nuevas", cfg["check_updates"], set_global("check_updates"),
+                       "Al abrir la app pregunta a GitHub si hay una versión nueva")))
         self.add(general)
         self.add(self.alerts_page())
         self.add(self.experimental_page())
@@ -1294,6 +1299,96 @@ class PairDialog(Adw.Dialog):
                      "Desde ahora basta con 1+2 para conectarlo.", "Cerrar", self.close)
 
 
+class UpdateDialog(Adw.Dialog):
+    """Pide la contraseña y actualiza a la versión nueva con wii_update en otro hilo."""
+
+    def __init__(self, win, info):
+        super().__init__(title="Actualizar Wii Gamepad", content_width=420)
+        self.win, self.info = win, info
+        self.busy = False
+        self.icon = Gtk.Image(icon_name="wii-software-update-available-symbolic", pixel_size=64, css_classes=["news-icon"])
+        self.spinner = Gtk.Spinner(spinning=True, width_request=32, height_request=32, halign=Gtk.Align.CENTER,
+                                   visible=False)
+        self.status = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER,
+                                label=f"De la {VERSION} a la {info['version']}")
+        self.help = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, css_classes=["caption", "dim-label"],
+                              label="Escribe tu contraseña: hace falta para instalar los permisos del Wiimote. "
+                                    "Tus perfiles y ajustes se conservan.")
+        self.password = Adw.PasswordEntryRow(title="Contraseña")
+        self.password.connect("entry-activated", lambda _e: self.action == self.start and self.start())
+        self.password.connect("changed", lambda _e: self.button.set_sensitive(bool(self.password.get_text())))
+        self.pw_box = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        self.pw_box.append(self.password)
+        self.button = Gtk.Button(label="Actualizar", halign=Gtk.Align.CENTER, sensitive=False,
+                                 css_classes=["pill", "suggested-action"])
+        self.action = self.start  # lo que hace el botón ahora
+        self.button.connect("clicked", lambda _b: self.action())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=12, margin_bottom=24,
+                      margin_start=24, margin_end=24)
+        for w in (self.icon, self.spinner, self.status, self.help, self.pw_box, self.button):
+            box.append(w)
+        view = Adw.ToolbarView(content=box)
+        view.add_top_bar(Adw.HeaderBar())
+        self.set_child(view)
+
+    def start(self):
+        password = self.password.get_text()
+        if self.busy or not password:
+            return
+        self.busy = True
+        self.password.set_text("")  # que no se quede en la ventana
+        self.set_can_close(False)  # a media instalación no se corta
+        self.icon.set_visible(False)
+        self.spinner.set_visible(True)
+        self.pw_box.set_visible(False)
+        self.help.set_visible(False)
+        self.button.set_visible(False)
+        self.status.set_label("Revisando la contraseña…")
+
+        def status(text):
+            GLib.idle_add(self.status.set_label, text)
+
+        def work():
+            if not wii_update.password_ok(password):
+                GLib.idle_add(self.done, False, "Contraseña incorrecta", True)
+                return
+            ok, why = wii_update.update(self.info, password, status)
+            if ok:
+                wii_update.restart_bridge()
+            GLib.idle_add(self.done, ok, why, False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def done(self, ok, why, _wrong_password):
+        self.busy = False
+        self.set_can_close(True)
+        self.spinner.set_visible(False)
+        self.icon.set_visible(True)
+        self.button.set_visible(True)
+        self.button.set_sensitive(True)
+        if ok:
+            self.icon.set_from_icon_name("wii-object-select-symbolic")
+            self.status.set_label(f"¡Listo! Ya tienes la {self.info['version']}. Reinicia la app para usarla.")
+            self.button.set_label("Reiniciar la app")
+            self.action = self.restart
+            self.win.update_info = None
+            self.win.refresh_notices()
+            return
+        self.icon.set_from_icon_name("wii-dialog-warning-symbolic")
+        self.status.set_label(why)
+        # para reintentar hay que volver a escribir la contraseña (no se guarda)
+        self.pw_box.set_visible(True)
+        self.button.set_sensitive(False)
+        self.password.grab_focus()
+        self.button.set_label("Reintentar")
+
+    def restart(self):
+        # Primero se cierra esta: si no, la nueva solo le pediría a esta que se muestre
+        script = Path(__file__).resolve().parent / "wii_gamepad_config.py"
+        subprocess.Popen(["sh", "-c", 'sleep 1.5; exec "$0" "$1"', sys.executable, str(script)],
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.win.get_application().quit()
+
+
 class ReleaseDialog(Adw.Dialog):
     """Lo nuevo de la versión, página por página."""
 
@@ -1399,6 +1494,8 @@ class Window(Adw.ApplicationWindow):
         GLib.timeout_add(1000, self.poll)
         self.connect("close-request", self.on_close)
         GLib.idle_add(self.show_news)
+        self.update_info = None  # la versión nueva de GitHub, si la hay
+        self.check_updates()
 
     # --- datos -----------------------------------------------------------------
     def players(self):
@@ -1501,12 +1598,55 @@ class Window(Adw.ApplicationWindow):
                 self.store.save()
             ReleaseDialog(release, done).present(self)
 
+    # --- actualizaciones -------------------------------------------------------
+    def check_updates(self):
+        if not self.store.cfg.get("check_updates", True) or wii_update.install_kind() == wii_update.DEV:
+            return
+
+        def work():
+            info = wii_update.check()
+            if info:
+                GLib.idle_add(self.update_found, info)
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_found(self, info):
+        self.update_info = info
+        self.refresh_notices()
+        self.toast(f"Hay una versión nueva: {info['version']}")
+
+    def update_row(self, info):
+        packaged = wii_update.install_kind() == wii_update.PACKAGE
+        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        row.append(Gtk.Label(label=f"Wii Gamepad {info['version']} disponible", xalign=0, css_classes=["heading"]))
+        row.append(Gtk.Label(label=(f"Tienes la {VERSION}. Actualízala con tu gestor de paquetes (AUR)."
+                                    if packaged else f"Tienes la {VERSION}. Se instala sola en un momento."),
+                             xalign=0, wrap=True, max_width_chars=36))
+        buttons = Gtk.Box(spacing=6, halign=Gtk.Align.END)
+        notes = Gtk.Button(label="Qué hay de nuevo")
+        notes.connect("clicked", lambda _b: Gtk.UriLauncher.new(info["url"]).launch(self, None, None, None))
+        buttons.append(notes)
+        if not packaged:
+            go = Gtk.Button(label="Actualizar", css_classes=["suggested-action"])
+
+            def open_dialog(_b):
+                self.notice_button.popdown()
+                UpdateDialog(self, info).present(self)
+            go.connect("clicked", open_dialog)
+            buttons.append(go)
+        row.append(buttons)
+        return row
+
     def refresh_notices(self):
         while child := self.notices.get_first_child():
             self.notices.remove(child)
         unread = wn.unread_notices(self.store.cfg)
-        self.notice_dot.set_visible(bool(unread))
-        if not unread:
+        info = getattr(self, "update_info", None)
+        self.notice_dot.set_visible(bool(unread) or info is not None)
+        if info:
+            self.notices.append(self.update_row(info))
+            if unread:
+                self.notices.append(Gtk.Separator())
+        if not unread and not info:
             self.notices.append(Gtk.Label(label="No hay avisos nuevos", css_classes=["dim-label"]))
         for notice in unread:
             self.notices.append(self.notice_row(notice))
