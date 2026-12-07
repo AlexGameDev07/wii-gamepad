@@ -1590,7 +1590,7 @@ class Bridge:
         self.full_warned = False
         self.focus_quiet = 0.0  # hasta cuándo no abrir solo el teclado en pantalla
         self.learning = False  # la ventana está detectando botones (ver LEARN)
-        self.kb = wii_keyboard.Keyboard(mouse.tap)
+        self.kb = wii_keyboard.Keyboard(mouse.tap, self.keyboard_shortcuts)
         self.reload()
 
     def reload(self):
@@ -1746,6 +1746,32 @@ class Bridge:
             self.kb.start_watch()
         else:
             self.kb.stop_watch()
+
+    def keyboard_shortcuts(self):
+        """Lo que muestra la pantalla de atajos del teclado: [(título, [(botones, qué hace)])]."""
+        owner = self.mouse_owner
+        extras = owner.extras if owner else ()
+        pad = "classic" if CLASSIC in extras else "nunchuk" if NUNCHUK in extras else "wiimote"
+        arrows = {"Up": "↑", "Down": "↓", "Left": "←", "Right": "→", "B": "B", "-": "−"}
+
+        def short(src):
+            if pad == "classic" and src in CLASSIC_FOR:
+                return CLASSIC_BUTTONS[CLASSIC_FOR[src]][1]
+            return arrows.get(src) or source_label(src)
+
+        def usable(buttons):
+            return all(mouse_pad_has(b, pad) for b in buttons)
+
+        keys = [([b], what) for b, what in (wii_keyboard.HINT_CLASSIC if pad == "classic" else wii_keyboard.HINT)]
+        keys.append((["Cruceta"], "elegir tecla"))
+        mouse = [([short(src)], MOUSE_ACTIONS[action][1]) for src, action in self.mouse_cfg["buttons"].items()
+                 if action != "none" and action in MOUSE_ACTIONS and usable([src])]
+        order = ["C", "Z", "A", "B", "1", "2", "+", "-", "Home", "Up", "Down", "Left", "Right"]  # C/Z primero
+        combos = [([short(b) for b in order if b in buttons], MOUSE_ACTIONS[action][1])
+                  for buttons, action in self.combos if usable(buttons)]
+        if self.mouse_combo and usable(self.mouse_combo):
+            combos.append(([short(b) for b in order if b in self.mouse_combo], "Salir del modo mouse"))
+        return [("Teclado", keys), ("Modo mouse", mouse), ("Combinaciones", combos)]
 
     def show_keyboard(self, auto=False):
         if self.mouse_owner:

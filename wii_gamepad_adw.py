@@ -406,6 +406,100 @@ class PadView(Gtk.Widget):
         snapshot.restore()
 
 
+class WiiView(PadView):
+    """El Wiimote de un jugador (solo, con Nunchuk o con Classic) con el dibujo del editor de
+    botones, en vivo. El puente toma el Wiimote en exclusiva, así que se escucha su mando Xbox
+    virtual y cada botón se ilumina según lo que hace en el perfil del jugador."""
+
+    MAX_H = 340  # el Wiimote es largo: que no se coma la página
+
+    def __init__(self):
+        super().__init__()
+        self.kind = None
+        self.profile = {}
+        self.set_controller("wiimote", {})
+
+    def set_controller(self, kind, profile):
+        if kind != self.kind:
+            self.kind = kind
+            if kind == "classic":
+                self.size, self.spots, self.draw_fn = wm.CLASSIC_LAYOUT.size, wm.CLASSIC_LAYOUT.spots, wm.draw_classic
+            elif kind == "nunchuk":
+                self.size, self.spots, self.draw_fn = wm.WIIMOTE_LAYOUT.size, wm.WIIMOTE_LAYOUT.spots, wm.draw_wiimote
+            else:  # el Wiimote solo: el mismo dibujo, corrido donde termina el Nunchuk
+                spots = []
+                for spot in wm.WIIMOTE_LAYOUT.spots:
+                    if spot.src in wg.WIIMOTE_SOURCES:
+                        spot = copy.copy(spot)
+                        spot.x -= wm.WIIMOTE_ALONE_DX
+                        spots.append(spot)
+                self.size, self.spots, self.draw_fn = (104, wm.WIIMOTE_LAYOUT.size[1]), spots, wm.draw_wiimote_alone
+            self.queue_resize()
+        self.profile = profile or {}
+        self.queue_draw()
+
+    def target_level(self, target):
+        v = self.value
+        if target[:2] in ("LS", "RS"):
+            side = "l" if target[0] == "L" else "r"
+            x, y = v.get(side + "x", 0.0), v.get(side + "y", 0.0)
+            return max(0.0, {"Up": -y, "Down": y, "Left": -x, "Right": x}.get(target[2:], 0.0))
+        return v.get(target, 0.0)
+
+    def stick(self, where):
+        v = self.value
+        if where in ("left", "right"):
+            return v.get(where[0] + "x", 0.0), v.get(where[0] + "y", 0.0)
+        if where == "dpad":
+            return v.get("DRight", 0.0) - v.get("DLeft", 0.0), v.get("DDown", 0.0) - v.get("DUp", 0.0)
+        return 0.0, 0.0
+
+    def do_measure(self, orientation, for_size):
+        bw, bh = self.size
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return 200, 360, -1, -1
+        width = for_size if for_size > 0 else 360
+        h = round(min(self.MAX_H, width * bh / bw))
+        return h, h, -1, -1
+
+    def do_snapshot(self, snapshot):
+        w, h = self.get_width(), self.get_height()
+        bw, bh = self.size
+        pad = 6
+        s = min((w - 2 * pad) / bw, (h - 2 * pad) / bh)
+        cr = snapshot.append_cairo(Graphene.Rect().init(0, 0, w, h))
+        dim = self.dev is None and not self.demo
+        if dim:
+            cr.push_group()
+        cr.translate((w - bw * s) / 2, (h - bh * s) / 2)
+        cr.scale(s, s)
+        paint = wm.Paint(self)
+        self.draw_fn(cr, paint, self.spots)
+        buttons = self.profile.get("buttons", {})
+        for spot in self.spots:
+            if spot.kind == "stick":
+                dx, dy = self.stick(self.profile.get(spot.key, "none"))
+                moved = min(1.0, math.hypot(dx, dy))
+                if moved > 0.01:
+                    r = spot.shape[1]
+                    cr.new_path()
+                    cr.arc(spot.x + dx * r * 0.4, spot.y + dy * r * 0.4, r * 0.6, 0, 2 * math.pi)
+                    paint.set(cr, paint.accent, 0.9 * moved)
+                    cr.fill()
+                continue
+            t = self.target_level(buttons.get(spot.src, "none"))
+            if t < 0.01:
+                continue
+            wm.spot_path(cr, spot, 1.5 * t)
+            paint.set(cr, paint.accent, 0.9 * t)
+            cr.fill()
+            label = spot.label if len(spot.label) <= 4 else spot.label[-1]
+            size = 8 if (spot.shape[0] == "circle" and spot.shape[1] < 12) or len(spot.label) > 2 else 10
+            wm.text(cr, paint, label, spot.x, spot.y, size, 1.0, rgba("#ffffff"))
+        if dim:
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(0.45)
+
 class SidebarRow(Gtk.ListBoxRow):
     def __init__(self, section, key, title, subtitle="", badge=None, offline=False, icon=None, battery=None):
         super().__init__()
@@ -563,7 +657,7 @@ class PlayerPage(Adw.NavigationPage):
         hero.append(self.badge)
         hero.append(names)
 
-        self.pad = PadView()
+        self.pad = WiiView()
         self.pad_caption = Gtk.Label(css_classes=["caption", "dim-label"], wrap=True, justify=Gtk.Justification.CENTER)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card", "pad-card"],
                        valign=Gtk.Align.START, hexpand=True)
@@ -645,8 +739,11 @@ class PlayerPage(Adw.NavigationPage):
         self.actions.set_sensitive(online)
         self.forget_group.set_visible(not online and self.id in self.win.store.cfg["devices"])
         self.repair_banner.set_revealed(not online and ":" in self.id)
+        kind = ("classic" if p.get("classic") else "nunchuk" if p.get("nunchuk") else "wiimote") if online else "wiimote"
+        self.pad.set_controller(kind, self.win.store.cfg["profiles"].get(self.profile_name(), {}))
         self.pad.attach(p["pad"] if online else None)
-        self.pad_caption.set_label("Aprieta botones del Wiimote para probarlos" if online else
+        self.pad_caption.set_label("En modo mouse los botones no se iluminan aquí" if online and p.get("mouse") else
+                                   "Aprieta botones del Wiimote para probarlos" if online else
                                    "Enciende este Wiimote (1+2) para verlo en vivo")
 
     def set_name(self, row):
