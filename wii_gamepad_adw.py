@@ -86,8 +86,8 @@ def accent_color():
 
 def battery_icon(level):
     if level is None:
-        return "battery-missing-symbolic"
-    return f"battery-level-{min(100, round(level / 10) * 10)}-symbolic"
+        return "wii-battery-missing-symbolic"
+    return f"wii-battery-level-{min(100, round(level / 10) * 10)}-symbolic"
 
 
 def combo_row(title, options, current, on_change, subtitle=None):
@@ -449,7 +449,7 @@ class ProfilePage(Adw.NavigationPage):
         section = Gio.Menu()
         section.append("Borrar…", "profile.delete")
         menu.append_section(None, section)
-        header.pack_end(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, tooltip_text="Perfil"))
+        header.pack_end(Gtk.MenuButton(icon_name="wii-view-more-symbolic", menu_model=menu, tooltip_text="Perfil"))
         actions = Gio.SimpleActionGroup()
         for action, cb in (("duplicate", win.duplicate_profile), ("rename", win.rename_profile),
                            ("reset", win.reset_profile), ("delete", win.delete_profile)):
@@ -538,6 +538,11 @@ class PlayerPage(Adw.NavigationPage):
         header = Adw.HeaderBar()
         view = Adw.ToolbarView()
         view.add_top_bar(header)
+        # Desconectado: lo más probable es que se haya usado en una Wii y 1+2 ya no conecte
+        self.repair_banner = Adw.Banner(title="¿No conecta con 1+2? Si lo usaste en una Wii, vuelve a emparejarlo",
+                                        button_label="Reemparejar")
+        self.repair_banner.connect("button-clicked", lambda _b: PairDialog(win, self.id).present(win))
+        view.add_top_bar(self.repair_banner)
 
         # Cabecera: número de jugador, nombre y batería
         self.badge = Gtk.Label(css_classes=["player-badge", "big"], valign=Gtk.Align.CENTER)
@@ -572,7 +577,7 @@ class PlayerPage(Adw.NavigationPage):
         profile_row = combo_row("Perfil", profiles, dev.get("profile", ""), self.set_profile,
                                 f"Por defecto: {cfg['active']}")
         edit_row = Adw.ActionRow(title="Editar el perfil", activatable=True)
-        edit_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        edit_row.add_suffix(Gtk.Image(icon_name="wii-go-next-symbolic"))
         edit_row.connect("activated", lambda _r: win.select(("profile", self.profile_name())))
         self.actions = group("Acciones", None,
                              button_row("Probar vibración", "Vibrar", self.rumble),
@@ -584,7 +589,7 @@ class PlayerPage(Adw.NavigationPage):
         self.forget_group = forget
         repair = group("Emparejado", None,
                        button_row("Volver a emparejar", "Reemparejar",
-                                  lambda: PairDialog(win, self.id).present(win), icon="bluetooth-active-symbolic",
+                                  lambda: PairDialog(win, self.id).present(win), icon="wii-bluetooth-active-symbolic",
                                   subtitle="Si lo usaste en una Wii y ya no conecta con 1+2"))
         repair.set_visible(":" in wiimote_id)
         settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, hexpand=True)
@@ -639,6 +644,7 @@ class PlayerPage(Adw.NavigationPage):
          self.battery_label.remove_css_class)("battery-low")
         self.actions.set_sensitive(online)
         self.forget_group.set_visible(not online and self.id in self.win.store.cfg["devices"])
+        self.repair_banner.set_revealed(not online and ":" in self.id)
         self.pad.attach(p["pad"] if online else None)
         self.pad_caption.set_label("Aprieta botones del Wiimote para probarlos" if online else
                                    "Enciende este Wiimote (1+2) para verlo en vivo")
@@ -879,7 +885,7 @@ class MousePage(Adw.NavigationPage):
                                     subtitle=action if usable else f"{action} · necesita el Nunchuk")
                 if not usable:
                     row.add_css_class("dim-label")
-                delete = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
+                delete = Gtk.Button(icon_name="wii-user-trash-symbolic", valign=Gtk.Align.CENTER,
                                     tooltip_text="Quitar esta combinación", css_classes=["flat"])
                 delete.connect("clicked", lambda _b, item=item: remove(item))
                 row.add_suffix(delete)
@@ -887,7 +893,7 @@ class MousePage(Adw.NavigationPage):
                 box.add(row)
 
         add = Gtk.Button(valign=Gtk.Align.CENTER, css_classes=["flat"],
-                         child=Adw.ButtonContent(icon_name="list-add-symbolic", label="Añadir"))
+                         child=Adw.ButtonContent(icon_name="wii-list-add-symbolic", label="Añadir"))
         add.connect("clicked", lambda _b: self.add_combo(pad, refresh))
         box.set_header_suffix(add)
         refresh()
@@ -941,7 +947,7 @@ class Preferences(Adw.PreferencesDialog):
                 save(delay)
             return changed
 
-        general = Adw.PreferencesPage(title="General", icon_name="preferences-system-symbolic", name="general")
+        general = Adw.PreferencesPage(title="General", icon_name="wii-preferences-system-symbolic", name="general")
         idle = dict(wg.IDLE_OPTIONS)
         idle.setdefault(cfg["idle_timeout_min"], f"Tras {cfg['idle_timeout_min']} min")  # puesto con --idle
         general.add(group(
@@ -992,7 +998,7 @@ class Preferences(Adw.PreferencesDialog):
             players = self.win.players()
             self.win.toast(test_speaker(players[0] if players else None, cfg) or "Sonando…")
 
-        page = Adw.PreferencesPage(title="Experimental", icon_name="applications-science-symbolic",
+        page = Adw.PreferencesPage(title="Experimental", icon_name="wii-applications-science-symbolic",
                                    name="experimental")
         page.add(group(
             "Bocina del Wiimote", "Los avisos suenan en el Wiimote además de en la PC. Se oye áspero, gasta más "
@@ -1008,7 +1014,7 @@ class Preferences(Adw.PreferencesDialog):
         sounds, notes = cfg["sounds"], cfg["notifications"]
         none = "— Ninguno —"
         files = {"": none} | {f: f for f in wg.sound_files()}
-        page = Adw.PreferencesPage(title="Avisos", icon_name="preferences-system-notifications-symbolic",
+        page = Adw.PreferencesPage(title="Avisos", icon_name="wii-preferences-system-notifications-symbolic",
                                    name="alerts")
         events = group("Sonido y notificación", "Cada aviso puede sonar en la PC y mostrar una notificación.")
 
@@ -1033,7 +1039,7 @@ class Preferences(Adw.PreferencesDialog):
                     wg.notify_desktop(label, "Así se verá este aviso.")
 
             sound = combo_row("Sonido", files, sounds.get(event, ""), set_sound)
-            play = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER,
+            play = Gtk.Button(icon_name="wii-media-playback-start-symbolic", valign=Gtk.Align.CENTER,
                               tooltip_text="Escuchar", css_classes=["flat"])
             play.connect("clicked", lambda _b, event=event: wg.play_on_pc(sounds.get(event)))
             sound.add_suffix(play)
@@ -1051,21 +1057,23 @@ class Preferences(Adw.PreferencesDialog):
             Gio.AppInfo.launch_default_for_uri(user_dir.as_uri(), None)
 
         page.add(group("Tus sonidos", hint, button_row("Carpeta de sonidos", "Abrir", open_dir,
-                                                       icon="folder-open-symbolic")))
+                                                       icon="wii-folder-open-symbolic")))
         return page
 
 
 class PairDialog(Adw.Dialog):
     """Empareja un Wiimote (o lo vuelve a emparejar) con bluetoothctl en otro hilo y va
-    mostrando qué hace. Cerrar el diálogo cancela la búsqueda."""
+    mostrando qué hace. Antes revisa que el Bluetooth esté encendido (y ofrece encenderlo);
+    al terminar pide un nombre si el Wiimote no tiene. Cerrar el diálogo cancela la búsqueda."""
 
     def __init__(self, win, mac=None):
         super().__init__(title="Volver a emparejar" if mac else "Emparejar un Wiimote",
                          content_width=420, can_close=True)
         self.win, self.mac = win, mac
         self.cancel = None  # el Event de la búsqueda en curso, o None si no hay
-        self.done = False
-        self.icon = Gtk.Image(icon_name="bluetooth-active-symbolic", pixel_size=64, css_classes=["news-icon"])
+        self.action = self.start  # lo que hace el botón principal ahora
+        self.found = None  # la MAC emparejada, mientras se le pone nombre
+        self.icon = Gtk.Image(icon_name="wii-bluetooth-active-symbolic", pixel_size=64, css_classes=["news-icon"])
         self.spinner = Gtk.Spinner(spinning=True, width_request=32, height_request=32, halign=Gtk.Align.CENTER)
         self.status = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
         self.help = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, css_classes=["caption", "dim-label"],
@@ -1073,12 +1081,17 @@ class PairDialog(Adw.Dialog):
                                      "Se borra el emparejado viejo y se hace uno nuevo; "
                                      "su nombre y su perfil se conservan." if mac else
                                      "Ten el Wiimote a mano: hay que apretar su botón rojo SYNC."))
+        self.name = Adw.EntryRow(title="Nombre del Wiimote")
+        self.name.connect("changed", lambda _e: self.button.set_sensitive(bool(self.name.get_text().strip())))
+        self.name.connect("entry-activated", lambda _e: self.button.get_sensitive() and self.save_name())
+        self.name_box = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        self.name_box.append(self.name)
+        self.name_box.set_visible(False)
         self.button = Gtk.Button(label="Empezar", halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
-        self.button.connect("clicked", lambda _b: self.start() if self.cancel is None and not self.done
-                            else self.close())
+        self.button.connect("clicked", lambda _b: self.action())
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=12, margin_bottom=24,
                       margin_start=24, margin_end=24)
-        for w in (self.icon, self.spinner, self.status, self.help, self.button):
+        for w in (self.icon, self.spinner, self.status, self.help, self.name_box, self.button):
             box.append(w)
         self.spinner.set_visible(False)
         self.status.set_label(f"Wiimote {mac}" if mac else wii_pair.SYNC_HINT)
@@ -1087,38 +1100,101 @@ class PairDialog(Adw.Dialog):
         self.set_child(view)
         self.connect("closed", lambda _d: self.cancel and self.cancel.set())
 
-    def start(self):
-        self.cancel = threading.Event()
+    def busy(self, text, help_text=""):
         self.icon.set_visible(False)
         self.spinner.set_visible(True)
-        self.help.set_label(wii_pair.SYNC_HINT if self.mac else "")
-        self.help.set_visible(bool(self.mac))
+        self.status.set_label(text)
+        self.help.set_label(help_text)
+        self.help.set_visible(bool(help_text))
         self.button.set_label("Cancelar")
         self.button.remove_css_class("suggested-action")
+        self.action = self.close
+
+    def stopped(self, icon, text, label, action):
+        self.spinner.set_visible(False)
+        self.icon.set_visible(True)
+        self.icon.set_from_icon_name(icon)
+        self.status.set_label(text)
+        self.help.set_visible(False)
+        self.button.set_label(label)
+        self.button.add_css_class("suggested-action")
+        self.action = action
+
+    def in_thread(self, work, done):
+        """work(cancel) en otro hilo; done(resultado) en el de la ventana si no se cerró."""
+        cancel = self.cancel = threading.Event()
+
+        def run():
+            result = work(cancel)
+            GLib.idle_add(lambda: None if cancel.is_set() else done(result))
+        threading.Thread(target=run, daemon=True).start()
+
+    # 1. ¿Está encendido el Bluetooth?
+    def start(self):
+        self.busy("Revisando el Bluetooth…")
+        self.in_thread(lambda _c: wii_pair.adapter_status(), self.checked)
+
+    def checked(self, state):
+        self.cancel = None
+        if state == wii_pair.OK:
+            return self.pair()
+        text = wii_pair.ADAPTER_TEXT.get(state, "El Bluetooth no está listo")
+        if state in wii_pair.FIXABLE:
+            extra = " (te pedirá tu contraseña)" if state == wii_pair.SIN_SERVICIO else ""
+            self.stopped("wii-bluetooth-disabled-symbolic", text + extra, "Encender Bluetooth",
+                         lambda: self.turn_on(state))
+        else:
+            self.stopped("wii-bluetooth-disabled-symbolic", text, "Reintentar", self.start)
+
+    def turn_on(self, state):
+        self.busy("Encendiendo el Bluetooth…")
+        self.in_thread(lambda _c: wii_pair.turn_on(state), self.turned_on)
+
+    def turned_on(self, result):
+        self.cancel = None
+        ok, why = result
+        if ok:
+            return self.pair()
+        self.stopped("wii-bluetooth-disabled-symbolic", why, "Reintentar", self.start)
+
+    # 2. Emparejar
+    def pair(self):
+        self.busy(wii_pair.SYNC_HINT, wii_pair.SYNC_HINT if self.mac else "")
 
         def status(text):
             GLib.idle_add(self.status.set_label, text)
+        self.in_thread(lambda cancel: wii_pair.pair(self.mac, status=status, cancel=cancel), self.finish)
 
-        def work(cancel):
-            ok, info = wii_pair.pair(self.mac, status=status, cancel=cancel)
-            GLib.idle_add(self.finish, ok, info, cancel)
-
-        threading.Thread(target=work, args=(self.cancel,), daemon=True).start()
-
-    def finish(self, ok, info, cancel):
-        if cancel.is_set():  # el diálogo ya se cerró
-            return
-        self.spinner.set_visible(False)
-        self.icon.set_visible(True)
-        self.icon.set_from_icon_name("emblem-ok-symbolic" if ok else "dialog-warning-symbolic")
-        self.status.set_label("¡Listo! Desde ahora basta con 1+2 para conectarlo." if ok else info)
-        self.help.set_visible(False)
+    def finish(self, result):
         self.cancel = None
-        self.button.set_label("Cerrar" if ok else "Reintentar")
-        self.button.add_css_class("suggested-action")
-        if ok:
-            self.done = True
-            self.win.toast(f"Wiimote {info} emparejado")
+        ok, info = result
+        if not ok:
+            return self.stopped("wii-dialog-warning-symbolic", info, "Reintentar", self.start)
+        self.win.toast("Wiimote emparejado")
+        dev = self.win.store.cfg["devices"].get(info, {})
+        if dev.get("name"):
+            return self.stopped("wii-object-select-symbolic", "¡Listo! Desde ahora basta con 1+2 para conectarlo.",
+                                "Cerrar", self.close)
+        # 3. Sin nombre no se queda: en la lista solo se vería su dirección
+        self.found = info
+        self.stopped("wii-object-select-symbolic", "¡Listo! Ahora ponle un nombre para reconocerlo.",
+                     "Guardar", self.save_name)
+        self.set_can_close(False)
+        self.name_box.set_visible(True)
+        self.button.set_sensitive(False)
+        self.name.grab_focus()
+
+    def save_name(self):
+        name = self.name.get_text().strip()
+        if not name:
+            return
+        self.win.store.cfg["devices"].setdefault(self.found, {})["name"] = name
+        self.win.store.save()
+        self.win.refresh(rebuild_page=True)
+        self.set_can_close(True)
+        self.name_box.set_visible(False)
+        self.stopped("wii-object-select-symbolic", f"¡Listo! «{name}» queda guardado. "
+                     "Desde ahora basta con 1+2 para conectarlo.", "Cerrar", self.close)
 
 
 class ReleaseDialog(Adw.Dialog):
@@ -1175,20 +1251,21 @@ class Window(Adw.ApplicationWindow):
 
         self.list = Gtk.ListBox(css_classes=["navigation-sidebar"])
         self.list.set_header_func(self.row_header)
-        self.list.connect("row-activated", lambda _l, row: self.select(row.key))
+        self.list.connect("row-activated", lambda _l, row: PairDialog(self).present(self) if row.key == ("pair", "")
+                          else self.select(row.key))
         header = Adw.HeaderBar()
         menu = Gio.Menu()
         menu.append("Emparejar un Wiimote…", "app.pair")
         menu.append("Preferencias", "app.preferences")
         menu.append("Novedades", "app.news")
         menu.append("Acerca de Wii Gamepad", "app.about")
-        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
+        header.pack_end(Gtk.MenuButton(icon_name="wii-open-menu-symbolic", menu_model=menu, primary=True,
                                        tooltip_text="Menú principal"))
-        new = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Nuevo perfil")
+        new = Gtk.Button(icon_name="wii-list-add-symbolic", tooltip_text="Nuevo perfil")
         new.connect("clicked", lambda _b: self.new_profile())
         header.pack_start(new)
         self.notice_dot = Gtk.Box(halign=Gtk.Align.END, valign=Gtk.Align.START, css_classes=["notice-dot"])
-        bell = Gtk.Overlay(child=Gtk.Image(icon_name="preferences-system-notifications-symbolic"))
+        bell = Gtk.Overlay(child=Gtk.Image(icon_name="wii-preferences-system-notifications-symbolic"))
         bell.add_overlay(self.notice_dot)
         self.notices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=8, margin_bottom=8,
                                margin_start=8, margin_end=8, width_request=280)
@@ -1258,21 +1335,25 @@ class Window(Adw.ApplicationWindow):
                                             badge="–", offline=True))
         if not self.list.get_row_at_index(0):
             hint = SidebarRow("Mandos", None, "Enciende un Wiimote", "Presiona 1+2 (o el botón rojo la primera vez)",
-                              icon="input-gaming-symbolic")
+                              icon="wii-input-gaming-symbolic")
             hint.set_activatable(False)
             hint.set_selectable(False)
             self.list.append(hint)
+        pair_row = SidebarRow("Mandos", ("pair", ""), "Emparejar un Wiimote",
+                              "Nuevo, o uno que usaste en una Wii", icon="wii-bluetooth-active-symbolic")
+        pair_row.set_selectable(False)
+        self.list.append(pair_row)
         owner = next((p for p in self.players() if p.get("mouse")), None)
         self.list.append(SidebarRow("Escritorio", ("mouse", ""), "Modo mouse",
                                     f"Activo: {owner['name']}" if owner else
                                     wg.mouse_toggle_label(cfg["mouse_combo"], wg.mouse_pad_of(self.players()[0])
                                                           if self.players() else "nunchuk"),
-                                    icon="input-mouse-symbolic"))
+                                    icon="wii-input-mouse-symbolic"))
         for name in cfg["profiles"]:
             self.list.append(SidebarRow("Perfiles", ("profile", name), name,
                                         "Por defecto" if name == cfg["active"] else "",
-                                        icon="starred-symbolic" if name == cfg["active"]
-                                        else "applications-games-symbolic"))
+                                        icon="wii-starred-symbolic" if name == cfg["active"]
+                                        else "wii-applications-games-symbolic"))
         self.highlight()
         self.update_bridge()
         if rebuild_page and self.selected:
@@ -1495,6 +1576,9 @@ class App(Adw.Application):
         Adw.Application.do_startup(self)
         GLib.set_application_name("Wii Gamepad")
         Gtk.Window.set_default_icon_name("wii-gamepad")
+        # Iconos propios (Adwaita con prefijo wii-): iguales con cualquier tema de iconos
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(
+            str(Path(__file__).resolve().parent / "iconos"))
         css = Gtk.CssProvider()
         css.load_from_string(CSS + wm.CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
