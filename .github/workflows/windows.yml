@@ -1,11 +1,17 @@
 # Construye Wii Gamepad para Windows: el programa (PyInstaller) y el instalador (Inno Setup)
-# con el driver ViGEmBus dentro. Deja los dos como artefacto de la ejecución; no publica nada.
+# con el driver ViGEmBus dentro. En las ramas los deja como artefacto de la ejecución; al
+# publicar una release los sube a ella (la app de Windows se actualiza con ese instalador).
 name: Windows
 
 on:
   push:
-    branches: [feature/windows-pair]
+    branches: [feature/windows-pair, develop]
+  release:
+    types: [published]
   workflow_dispatch:
+
+permissions:
+  contents: write  # subir el instalador a la release
 
 jobs:
   build:
@@ -38,11 +44,15 @@ jobs:
           sys.path.insert(0, os.getcwd())  # el script corre desde una carpeta temporal
           import wii_news
           sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+          release = os.environ.get("GITHUB_EVENT_NAME") == "release"
+          if release:  # la etiqueta tiene que coincidir con la versión de la app
+              tag = os.environ["GITHUB_REF_NAME"].lstrip("vV")
+              assert tag == wii_news.VERSION, f"la etiqueta {tag} no es la versión {wii_news.VERSION}"
           vg = pathlib.Path(importlib.util.find_spec("vgamepad").submodule_search_locations[0])
           msi = vg / "win" / "vigem" / "install" / "x64" / "ViGEmBusSetup_x64.msi"
           assert msi.is_file(), msi
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"version={wii_news.VERSION}-pruebas-{sha}\n")
+              out.write(f"version={wii_news.VERSION if release else wii_news.VERSION + '-pruebas-' + sha}\n")
               out.write(f"msi={msi}\n")
 
       - name: Programa (PyInstaller)
@@ -93,3 +103,12 @@ jobs:
             dist/WiiGamepad-*-instalador.exe
             dist/WiiGamepad-*-portatil.zip
           retention-days: 30
+
+      - name: Subir a la release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release upload "${{ github.event.release.tag_name }}" --clobber
+          "dist/WiiGamepad-${{ steps.info.outputs.version }}-instalador.exe"
+          "dist/WiiGamepad-${{ steps.info.outputs.version }}-portatil.zip"

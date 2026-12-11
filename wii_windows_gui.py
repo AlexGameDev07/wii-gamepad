@@ -30,6 +30,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import wii_gamepad as wg
 import wii_layouts as wl
+import wii_update as wu
 import wii_windows as ww
 import wii_windows_pair as wp
 from wii_news import VERSION
@@ -269,6 +270,8 @@ class App(QObject):
     startupChanged = Signal()
     toast = Signal(str)
     notificar = Signal(str, str, str)  # título, texto, urgencia: lo emite el puente desde su hilo
+    updateChanged = Signal()
+    _desde_hilo = Signal(object)  # una función que debe correr en el hilo de la ventana
 
     def __init__(self, motor, config, ruta_registro=None):
         super().__init__()
@@ -285,6 +288,9 @@ class App(QObject):
         self._timer.start()
         hints = QGuiApplication.styleHints()
         hints.colorSchemeChanged.connect(lambda *_: self.themeChanged.emit())
+        self._update, self._update_state, self._update_busy, self._update_progress = None, "", False, -1.0
+        self._avisada = ""  # la versión nueva ya avisada en la bandeja
+        self._desde_hilo.connect(lambda f: f())
         families = set(QFontDatabase.families())
         self._icon_font = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in families), "")
 
@@ -853,6 +859,126 @@ class App(QObject):
     def quit(self):
         QApplication.instance().quit()
 
+    # --- actualizaciones: la release de main en GitHub y su instalador de Windows
+    @staticmethod
+    def instalada():
+        """Si esta copia vino del instalador (la portátil y el código fuente solo avisan)."""
+        return getattr(sys, "frozen", False) and (Path(sys.executable).parent / "unins000.exe").exists()
+
+    def _get_check_updates(self):
+        return bool(self.cfg.get("check_updates", True))
+
+    def _set_check_updates(self, value):
+        if bool(value) != self._get_check_updates():
+            self.cfg["check_updates"] = bool(value)
+            self._guardar()
+            if value:
+                self.checkUpdates(False)
+
+    checkUpdatesOn = Property(bool, _get_check_updates, _set_check_updates, notify=configChanged)
+
+    @Property(str, notify=updateChanged)
+    def updateVersion(self):
+        return self._update["version"] if self._update else ""
+
+    @Property(str, notify=updateChanged)
+    def updateNotes(self):
+        return self._update["notes"] if self._update else ""
+
+    @Property(str, notify=updateChanged)
+    def updateState(self):
+        return self._update_state
+
+    @Property(bool, notify=updateChanged)
+    def updateBusy(self):
+        return self._update_busy
+
+    @Property(float, notify=updateChanged)
+    def updateProgress(self):
+        return self._update_progress
+
+    @Property(bool, notify=updateChanged)
+    def updateInstallable(self):
+        return bool(self._update) and self.instalada() and wu.windows_installer(self._update) is not None
+
+    def _en_ventana(self, f):
+        self._desde_hilo.emit(f)
+
+    def _estado(self, texto, busy=None, progress=None):
+        self._update_state = texto
+        if busy is not None:
+            self._update_busy = busy
+        if progress is not None:
+            self._update_progress = progress
+        self.updateChanged.emit()
+
+    @Slot(bool)
+    def checkUpdates(self, manual=True):
+        """Busca en segundo plano; manual: lo pidió con el botón (dice también si no hay nada)."""
+        if self._update_busy:
+            return
+        self._estado("Buscando actualizaciones…" if manual else self._update_state, busy=True)
+
+        def buscar():
+            info = wu.latest()
+
+            def listo():
+                self._update = info if info and wu.newer(info["version"]) else None
+                if self._update:
+                    texto = f"Wii Gamepad {self._update['version']} está disponible."
+                    if not wu.windows_installer(self._update):
+                        texto += " El instalador para Windows se está preparando: vuelve a mirar en unos minutos."
+                    print(f"Versión nueva en GitHub: {self._update['version']}")
+                    if not manual and self._update["version"] != self._avisada:
+                        self._avisada = self._update["version"]
+                        self.notificar.emit("Hay una versión nueva de Wii Gamepad",
+                                            f"La {self._update['version']} se instala desde Ajustes.", "normal")
+                elif manual:
+                    texto = ("No se pudo consultar GitHub (¿sin internet?)." if info is None
+                             else f"Tienes la última versión ({VERSION}).")
+                else:
+                    texto = ""
+                self._estado(texto, busy=False)
+            self._en_ventana(listo)
+        threading.Thread(target=buscar, daemon=True, name="actualizaciones").start()
+
+    @Slot()
+    def installUpdate(self):
+        """Baja el instalador de la versión nueva, lo abre (Windows pide permiso) y cierra la app;
+        el instalador la vuelve a abrir al terminar. Sin instalador, abre la página de la release."""
+        if not self._update or self._update_busy:
+            return
+        asset = wu.windows_installer(self._update)
+        if not asset or not self.instalada():
+            self.openUrl(self._update["url"])
+            return
+        destino = Path(os.environ.get("TEMP") or Path.home()) / asset["name"]
+        self._estado("Descargando…", busy=True, progress=0.0)
+
+        def bajar():
+            try:
+                wu.download(asset["url"], destino, size=asset["size"],
+                            progress=lambda f: self._en_ventana(lambda: self._estado("Descargando…", progress=f)))
+            except OSError as err:
+                texto = f"No se pudo descargar: {err}"
+                self._en_ventana(lambda: self._estado(texto, busy=False, progress=-1.0))
+                return
+            self._en_ventana(lambda: self._abrir_instalador(destino))
+        threading.Thread(target=bajar, daemon=True, name="descarga").start()
+
+    def _abrir_instalador(self, ruta):
+        self._estado("Instalando…", progress=-1.0)
+        try:
+            # ShellExecute: Windows pide permiso de administrador (el driver lo necesita)
+            os.startfile(str(ruta), "open", "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS")
+        except OSError as err:
+            cancelado = getattr(err, "winerror", None) == 1223
+            self._estado("Se canceló la actualización." if cancelado else f"No se pudo abrir el instalador: {err}",
+                         busy=False)
+            return
+        print(f"Instalando la versión {self._update['version']}: Wii Gamepad se cierra y vuelve a abrirse solo.")
+        QTimer.singleShot(800, self.quit)
+
 
 # --- inicio con Windows ------------------------------------------------------------------
 
@@ -1019,6 +1145,11 @@ def main(argv=None):
         app.setQuitOnLastWindowClosed(True)
     if not args.minimizado or not icono:
         mostrar(ventana)
+    # Actualizaciones: al rato de abrir y luego dos veces al día
+    buscar = QTimer(app, interval=12 * 3600 * 1000)
+    buscar.timeout.connect(lambda: backend.checkUpdatesOn and backend.checkUpdates(False))
+    buscar.start()
+    QTimer.singleShot(5000, buscar.timeout.emit)
     if motor.emparejador and not motor.conoce_wiimotes():
         motor.emparejar()  # la primera vez: que empiece a buscar solo
     codigo = app.exec()

@@ -35,6 +35,9 @@ OutputBaseFilename=WiiGamepad-{#Version}-instalador
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; Al actualizar desde la app: cierra la que esté abierta y no la reabre él (eso lo hace [Run]).
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
@@ -60,6 +63,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\ViGEmBusSetup_x64.msi"" /qn /norestart"; StatusMsg: "Instalando el driver del mando virtual (ViGEmBus)..."; Flags: waituntilterminated; Check: FaltaViGEmBus
 Filename: "{app}\WiiGamepad.exe"; Description: "Abrir Wii Gamepad ahora"; Flags: postinstall nowait skipifsilent
+; Actualizando desde la app (/SILENT): se vuelve a abrir sola, como el usuario y no como administrador.
+Filename: "{app}\WiiGamepad.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [Code]
 // ViGEmBus registra su servicio al instalarse: si ya está, no se toca (lo puede usar otro programa).

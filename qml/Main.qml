@@ -351,6 +351,37 @@ ApplicationWindow {
                 Banner { text: app.error; tint: t.danger }
                 Banner { text: app.notice; tint: t.warn }
 
+                // versión nueva en GitHub
+                Card {
+                    Layout.fillWidth: true
+                    visible: app.updateVersion !== ""
+                    implicitHeight: updRow.implicitHeight + 28
+                    border.color: t.accent
+                    RowLayout {
+                        id: updRow
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 14
+                        Text { text: "🎉"; font.pixelSize: 26; font.family: Qt.platform.os === "windows" ? "Segoe UI Emoji" : "Noto Color Emoji" }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: "Wii Gamepad " + app.updateVersion + " ya salió"; color: t.text; font.weight: Font.DemiBold }
+                            Sub {
+                                Layout.fillWidth: true
+                                text: app.updateBusy ? app.updateState
+                                      : app.updateInstallable ? "Se descarga e instala sola; tus perfiles se conservan."
+                                      : "Mira las novedades y descárgala desde GitHub."
+                            }
+                        }
+                        AccentButton {
+                            text: app.updateInstallable ? "Actualizar" : "Ver novedades"
+                            enabled: !app.updateBusy
+                            onClicked: app.installUpdate()
+                        }
+                    }
+                }
+
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
@@ -968,6 +999,54 @@ ApplicationWindow {
                     }
                 }
 
+                SectionTitle { text: "Actualizaciones" }
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: updCol.implicitHeight + 32
+                    ColumnLayout {
+                        id: updCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 12
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "Avisar de versiones nuevas"; color: t.text }
+                                Sub { text: "Mira en GitHub dos veces al día. Tienes la " + app.version + "."; Layout.fillWidth: true }
+                            }
+                            Toggle { checked: app.checkUpdatesOn; onToggled: app.checkUpdatesOn = checked }
+                        }
+                        Sub {
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: app.updateState
+                            color: app.updateVersion !== "" ? t.text : t.sub
+                        }
+                        ProgressBar {
+                            id: updBar
+                            Layout.fillWidth: true
+                            visible: app.updateBusy && app.updateProgress >= 0
+                            value: Math.max(0, app.updateProgress)
+                            background: Rectangle { implicitHeight: 6; radius: 3; color: t.chip }
+                            contentItem: Item {
+                                Rectangle { width: updBar.visualPosition * parent.width; height: parent.height; radius: 3; color: t.accent }
+                            }
+                        }
+                        RowLayout {
+                            spacing: 10
+                            SoftButton { text: "Buscar ahora"; enabled: !app.updateBusy; onClicked: app.checkUpdates(true) }
+                            AccentButton {
+                                visible: app.updateVersion !== ""
+                                enabled: !app.updateBusy
+                                text: app.updateInstallable ? "Actualizar a la " + app.updateVersion : "Descargar la " + app.updateVersion
+                                onClicked: app.installUpdate()
+                            }
+                        }
+                    }
+                }
+
                 SectionTitle { text: "Acerca de" }
                 Card {
                     Layout.fillWidth: true
@@ -977,7 +1056,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.margins: 16
                         spacing: 8
-                        Label { text: "Wii Gamepad " + app.version + " para Windows (en pruebas)"; color: t.text; font.weight: Font.DemiBold }
+                        Label { text: "Wii Gamepad " + app.version + " para Windows (beta)"; color: t.text; font.weight: Font.DemiBold }
                         Sub {
                             Layout.fillWidth: true
                             text: "Software libre (GPL-3.0) de AlexDev07. Usa ViGEmBus para el mando de Xbox virtual."

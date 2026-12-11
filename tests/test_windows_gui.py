@@ -9,6 +9,7 @@ los mandos que muestra y el registro. Si no está PySide6, se salta.
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -208,6 +209,32 @@ class Ventana(unittest.TestCase):
         self.assertIn("teclado", texto)  # el 2 abre el teclado de entrada
         self.app.tours_automaticos = False
         self.assertFalse(self.app.tourPending("mouse"))
+
+    def test_actualizaciones(self):
+        from unittest import mock
+        info = {"version": "99.0", "notes": "", "url": "https://github.com/x", "tarball": "t",
+                "assets": {"WiiGamepad-99.0-instalador.exe": {"url": "u", "size": 1}}}
+        with mock.patch.object(gui.wu, "latest", return_value=info):
+            self.app.checkUpdates(True)
+            self.esperar(lambda: not self.app.updateBusy)
+        self.assertEqual(self.app.updateVersion, "99.0")
+        self.assertFalse(self.app.updateInstallable)  # desde el código: no es la copia instalada
+        abiertas = []
+        self.app.openUrl = abiertas.append
+        self.app.installUpdate()
+        self.assertEqual(abiertas, ["https://github.com/x"])
+        with mock.patch.object(gui.wu, "latest", return_value=None):
+            self.app.checkUpdates(True)
+            self.esperar(lambda: not self.app.updateBusy)
+        self.assertEqual(self.app.updateVersion, "")
+        self.assertIn("internet", self.app.updateState)
+
+    def esperar(self, listo, segundos=3):
+        fin = time.monotonic() + segundos
+        while not listo() and time.monotonic() < fin:
+            self.qt.processEvents()
+            time.sleep(0.01)
+        self.qt.processEvents()
 
     def test_vibracion(self):
         self.app.rumble = False

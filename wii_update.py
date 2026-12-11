@@ -70,8 +70,46 @@ def latest(timeout=6, fetch=None):
     tag = data.get("tag_name") or ""
     if not version_tuple(tag) or not data.get("tarball_url"):
         return None
+    assets = {a["name"]: {"url": a["browser_download_url"], "size": a.get("size") or 0}
+              for a in data.get("assets") or [] if isinstance(a, dict) and a.get("name")
+              and str(a.get("browser_download_url", "")).startswith(f"https://github.com/{REPO}/")}
     return {"version": tag.lstrip("vV"), "tarball": data["tarball_url"],
-            "notes": (data.get("body") or "").strip(), "url": data.get("html_url") or PAGE}
+            "notes": (data.get("body") or "").strip(), "url": data.get("html_url") or PAGE, "assets": assets}
+
+
+WINDOWS_INSTALLER = re.compile(r"^WiiGamepad-[\w.]+-instalador\.exe$")
+
+
+def windows_installer(info):
+    """El instalador de Windows de esa versión ({"name", "url", "size"}) o None si aún no está
+    (lo sube GitHub Actions unos minutos después de publicar la release)."""
+    for name, asset in (info or {}).get("assets", {}).items():
+        if WINDOWS_INSTALLER.match(name):
+            return {"name": name, **asset}
+    return None
+
+
+def download(url, dest, progress=None, size=0, opener=urllib.request.urlopen):
+    """Baja url a dest; progress(0..1) si se sabe el tamaño. Si el tamaño no coincide con el
+    esperado, falla (OSError) y no deja el archivo a medias."""
+    req = urllib.request.Request(url, headers={"User-Agent": "wii-gamepad-updater"})
+    dest = Path(dest)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with opener(req, timeout=60) as r, open(part, "wb") as f:
+            total = size or int(r.headers.get("Content-Length") or 0)
+            done = 0
+            while chunk := r.read(64 * 1024):
+                f.write(chunk)
+                done += len(chunk)
+                if progress and total:
+                    progress(min(done / total, 1.0))
+        if size and part.stat().st_size != size:
+            raise OSError(f"la descarga quedó incompleta ({part.stat().st_size} de {size} bytes)")
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
+    return dest
 
 
 def check(fetch=None):
