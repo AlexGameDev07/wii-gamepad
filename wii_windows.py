@@ -596,12 +596,18 @@ class BridgeWindows(wg.Bridge):
         self.dormidos = {}  # ruta -> cuándo volver a probarla
         self.al_esperar = None  # se llama en cada vuelta (las teclas de la consola)
         self.al_notificar = None  # al_notificar(título, texto, urgencia): la ventana muestra el aviso
+        self.aprender = False  # el asistente de la ventana está detectando botones
+        self.aprendidos = []  # lo que detectó: botones ("cB") o "stick:<clave del perfil>"
         self.salir = False
         super().__init__(pad, mouse, config_path)
         self.kb = TecladoWindows(mouse.tap, self.keyboard_shortcuts)
 
     def check_learning(self):
-        pass  # el asistente es de la ventana, que aún no existe en Windows
+        # La ventana corre el puente en su mismo proceso: el asistente lo pide con aprender.
+        self.set_learning(self.aprender)
+
+    def learned(self, player, src):
+        self.aprendidos.append(src)  # lo recoge la ventana (otro hilo): list.append es atómico
 
     def write_state(self):
         self.state_dirty = False  # lo lee la ventana, que aún no existe en Windows
@@ -678,6 +684,7 @@ class BridgeWindows(wg.Bridge):
             if self.al_esperar:
                 self.al_esperar()
             now = time.monotonic()
+            self.check_learning()
             if now - last_scan >= 1:
                 last_scan = now
                 if self.config_changed():

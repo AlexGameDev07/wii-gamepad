@@ -29,6 +29,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import wii_gamepad as wg
+import wii_layouts as wl
 import wii_windows as ww
 import wii_windows_pair as wp
 from wii_news import VERSION
@@ -214,6 +215,8 @@ class App(QObject):
         self.motor, self.config, self.ruta_registro = motor, config, ruta_registro
         self.cfg = wg.load_config(config)
         self._edit = self.cfg["active"]
+        self._pad = "wiimote"  # el mando que muestra el editor visual
+        self._antes_asistente = None  # copia del perfil al abrir el asistente, para «Deshacer todo»
         self._players, self._pairing, self._log = [], False, ""
         self._cola, self._cerrojo = [], threading.Lock()
         self._timer = QTimer(self, interval=300)
@@ -326,64 +329,178 @@ class App(QObject):
 
     editProfile = Property(str, _get_edit, _set_edit, notify=configChanged)
 
-    @Property("QVariantList", constant=True)
-    def targetOptions(self):
-        return opciones(wg.TARGETS)
+    def _perfil(self):
+        return self.cfg["profiles"][self._get_edit()]
+
+    # --- editor visual (los mismos mandos que en Linux: wii_layouts.py)
+    def _get_pad(self):
+        return self._pad
+
+    def _set_pad(self, key):
+        if key in wl.LAYOUTS and key != self._pad:
+            self._pad = key
+            self.configChanged.emit()
+
+    padKey = Property(str, _get_pad, _set_pad, notify=configChanged)
 
     @Property("QVariantList", constant=True)
-    def stickOptions(self):
-        return opciones(wg.STICK_TARGETS)
+    def padKeys(self):
+        return [{"id": k, "label": l.title} for k, l in wl.LAYOUTS.items()]
 
-    @Property("QVariantList", notify=configChanged)
-    def buttonSections(self):
-        botones = self.cfg["profiles"][self._get_edit()]["buttons"]
-        fila = lambda src: {"source": src, "label": wg.source_label(src), "target": botones.get(src, "none")}  # noqa: E731
-        return [{"title": "Wiimote", "rows": [fila(s) for s in wg.WIIMOTE_SOURCES]},
-                {"title": "Nunchuk", "rows": [fila(s) for s in wg.NUNCHUK_SOURCES]},
-                {"title": "Classic Controller", "rows": [fila(s) for s in wg.CLASSIC_SOURCES]}]
+    @Property("QVariantMap", notify=configChanged)
+    def padMap(self):
+        """El mando del editor: su tamaño y cada botón con dónde está y qué hace ahora."""
+        layout, perfil = wl.LAYOUTS[self._pad], self._perfil()
+        return {"key": layout.key, "w": layout.size[0], "h": layout.size[1],
+                "spots": [spot_qml(s, s.get(perfil)) for s in layout.spots]}
 
-    @Property("QVariantList", notify=configChanged)
-    def stickRows(self):
-        p = self.cfg["profiles"][self._get_edit()]
-        return [{"key": k, "label": label, "target": p.get(k, "none")}
-                for k, label in (("nunchuk_stick", "Stick del Nunchuk"), ("classic_lstick", "Stick izquierdo del Classic"),
-                                 ("classic_rstick", "Stick derecho del Classic"))]
+    @Property("QVariantList", constant=True)
+    def targetSections(self):
+        return [{"title": titulo, "items": [{"id": t, "label": wl.SHORT.get(t, t), "tip": wg.TARGETS.get(t, t),
+                                             "face": t in wl.FACE} for t in destinos]}
+                for titulo, destinos in wl.TARGET_SECTIONS]
 
-    @Slot(str, str)
-    def setButton(self, source, target):
-        botones = self.cfg["profiles"][self._get_edit()]["buttons"]
-        if target in wg.TARGETS and botones.get(source) != target:
-            botones[source] = target
-            self._guardar()
+    @Property("QVariantList", constant=True)
+    def stickTargets(self):
+        return [{"id": k, "label": v.strip("— ")} for k, v in wg.STICK_TARGETS.items()]
 
     @Slot(str, str)
-    def setStick(self, key, target):
-        p = self.cfg["profiles"][self._get_edit()]
-        if target in wg.STICK_TARGETS and p.get(key) != target:
-            p[key] = target
+    def setSpot(self, src, value):
+        spot = next((s for l in wl.LAYOUTS.values() for s in l.spots if s.src == src), None)
+        if spot is None or value not in spot.options() or spot.get(self._perfil()) == value:
+            return
+        spot.set(self._perfil(), value)
+        self._guardar()
+
+    # --- sticks del perfil
+    def _get_deadzone(self):
+        return float(self._perfil()["deadzone"])
+
+    def _set_deadzone(self, value):
+        value = round(max(0.0, min(0.4, float(value))), 2)
+        if value != self._perfil()["deadzone"]:
+            self._perfil()["deadzone"] = value
             self._guardar()
+
+    deadzone = Property(float, _get_deadzone, _set_deadzone, notify=configChanged)
+
+    @Property(str, notify=configChanged)
+    def profileUsers(self):
+        nombre = self._get_edit()
+        usan = [p["name"] for p in self._players if p.get("profile") == nombre]
+        return "Lo está usando: " + ", ".join(usan) if usan else ""
+
+    # --- asistente «Configurar con tu mando» (como LearnDialog de Linux)
+    @Property("QVariantList", constant=True)
+    def learnSteps(self):
+        return [{"target": t, "label": label, "stick": t in wl.STICK_STEPS,
+                 "face": t if t in wl.FACE else ""} for t, label, _ in wl.LEARN_STEPS]
+
+    @Slot(result=bool)
+    def learnStart(self):
+        """Empieza a detectar botones. False si no hay puente o ningún Wiimote conectado."""
+        bridge = self.motor.bridge
+        if not bridge or not self._players:
+            return False
+        if self._antes_asistente is None:
+            self._antes_asistente = copy.deepcopy(self._perfil())
+        bridge.aprendidos.clear()
+        bridge.aprender = True
+        return True
+
+    @Slot()
+    def learnStop(self):
+        if self.motor.bridge:
+            self.motor.bridge.aprender = False
+
+    @Slot(result="QVariantList")
+    def learnTake(self):
+        """Lo que se apretó desde la última vez (botones o "stick:<clave>")."""
+        bridge = self.motor.bridge
+        if not bridge or not bridge.aprendidos:
+            return []
+        tomados, bridge.aprendidos[:] = list(bridge.aprendidos), []
+        return tomados
+
+    @Slot(str, result=str)
+    def learnCurrent(self, target):
+        return "Ahora: " + wl.current_sources(self._perfil(), target)
+
+    @Slot(str, str, result="QVariantMap")
+    def learnAssign(self, target, src):
+        if error := wl.assign_learned(self._perfil(), target, src):
+            return {"ok": False, "text": error}
+        self._guardar()
+        return {"ok": True, "text": wl.physical_name(src)}
+
+    @Slot()
+    def learnFinish(self):
+        self.learnStop()
+        self._antes_asistente = None
+
+    @Slot()
+    def learnUndo(self):
+        self.learnStop()
+        if self._antes_asistente is not None:
+            self.cfg["profiles"][self._get_edit()] = self._antes_asistente
+            self._antes_asistente = None
+            self._guardar()
+            self.toast.emit("Cambios del asistente deshechos")
+
+    def _nombre_libre(self, name, actual=None):
+        name = name.strip()
+        if not name:
+            return name, "Escribe un nombre"
+        if name in self.cfg["profiles"] and name != actual:
+            return name, "Ya hay un perfil con ese nombre"
+        return name, ""
 
     @Slot(str, result=str)
     def newProfile(self, name):
-        """Copia el perfil que se está editando con otro nombre. Devuelve el error o ""."""
-        name = name.strip()
-        if not name:
-            return "Escribe un nombre"
-        if name in self.cfg["profiles"]:
-            return "Ya hay un perfil con ese nombre"
-        self.cfg["profiles"][name] = copy.deepcopy(self.cfg["profiles"][self._get_edit()])
+        """Un perfil nuevo con el layout recomendado, como en Linux. Devuelve el error o ""."""
+        name, error = self._nombre_libre(name)
+        if error:
+            return error
+        self.cfg["profiles"][name] = wg.new_profile()
+        self._edit = name
+        self._guardar()
+        self.toast.emit(f"Creado «{name}» con el layout recomendado")
+        return ""
+
+    @Slot(str, result=str)
+    def duplicateProfile(self, name):
+        name, error = self._nombre_libre(name)
+        if error:
+            return error
+        self.cfg["profiles"][name] = copy.deepcopy(self._perfil())
         self._edit = name
         self._guardar()
         self.toast.emit(f"Perfil «{name}» creado")
         return ""
 
+    @Slot(str, result=str)
+    def renameProfile(self, name):
+        viejo = self._get_edit()
+        name, error = self._nombre_libre(name, viejo)
+        if error or name == viejo:
+            return error
+        wg.rename_profile(self.cfg, viejo, name)
+        self._edit = name
+        self._guardar()
+        return ""
+
+    @Slot()
+    def resetProfile(self):
+        name = self._get_edit()
+        self.cfg["profiles"][name] = wg.default_config()["profiles"].get(name) or wg.new_profile()
+        self._guardar()
+        self.toast.emit(f"«{name}» restaurado")
+
     @Slot(str)
     def deleteProfile(self, name):
         if name not in self.cfg["profiles"] or len(self.cfg["profiles"]) <= 1:
             return
-        del self.cfg["profiles"][name]
-        if self.cfg["active"] == name:
-            self.cfg["active"] = next(iter(self.cfg["profiles"]))
+        wg.delete_profile(self.cfg, name)
         self._guardar()
         self.toast.emit(f"Perfil «{name}» borrado")
 
@@ -556,6 +673,17 @@ class App(QObject):
 
 
 # --- inicio con Windows ------------------------------------------------------------------
+
+def spot_qml(spot, value):
+    """Un botón del editor visual para QML: dónde está, su forma y qué hace (value)."""
+    circulo = spot.shape[0] == "circle"
+    return {"src": spot.src, "x": spot.x, "y": spot.y, "circle": circulo,
+            "r": spot.shape[1] if circulo else 0, "w": 0 if circulo else spot.shape[1],
+            "h": 0 if circulo else spot.shape[2], "rad": 0 if circulo else spot.shape[3],
+            "side": spot.side, "label": spot.label, "title": spot.title(), "kind": spot.kind,
+            "back": spot.back, "value": value, "text": spot.text(value), "face": spot.face(value) or "",
+            "tip": f"{spot.title()}: {spot.describe(value)}"}
+
 
 def orden_de_inicio():
     exe = sys.executable

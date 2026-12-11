@@ -64,22 +64,73 @@ class Ventana(unittest.TestCase):
     def guardado(self):
         return wg.load_config(self.config)
 
+    def spot(self, src):
+        return next(sp for sp in self.app.padMap["spots"] if sp["src"] == src)
+
     def test_cambiar_un_boton_lo_guarda(self):
         self.app.editProfile = wg.RECOMMENDED
-        self.app.setButton("A", "B")
+        self.app.setSpot("A", "B")
         self.assertEqual(self.guardado()["profiles"][wg.RECOMMENDED]["buttons"]["A"], "B")
-        fila = next(r for s in self.app.buttonSections for r in s["rows"] if r["source"] == "A")
-        self.assertEqual(fila["target"], "B")
+        self.assertEqual((self.spot("A")["value"], self.spot("A")["face"]), ("B", "B"))
 
     def test_destino_desconocido_no_se_guarda(self):
         antes = self.guardado()["profiles"][self.app.editProfile]["buttons"]["A"]
-        self.app.setButton("A", "inventado")
-        self.assertEqual(self.guardado()["profiles"][self.app.editProfile]["buttons"]["A"], antes)
+        self.app.setSpot("A", "inventado")
+        self.app.setSpot("nunchuk_stick", "B")  # un botón no es destino de stick
+        p = self.guardado()["profiles"][self.app.editProfile]
+        self.assertEqual(p["buttons"]["A"], antes)
+        self.assertNotEqual(p["nunchuk_stick"], "B")
 
-    def test_secciones_incluyen_nunchuk_y_classic(self):
-        titulos = [s["title"] for s in self.app.buttonSections]
-        self.assertEqual(titulos, ["Wiimote", "Nunchuk", "Classic Controller"])
-        self.assertEqual([r["source"] for r in self.app.buttonSections[1]["rows"]], ["C", "Z"])
+    def test_mapa_como_en_linux(self):
+        import wii_layouts as wl
+        self.assertEqual([sp["src"] for sp in self.app.padMap["spots"]], [s.src for s in wl.WIIMOTE_LAYOUT.spots])
+        self.app.padKey = "classic"
+        self.assertEqual(self.app.padMap["key"], "classic")
+        self.assertIn("cZL", [sp["src"] for sp in self.app.padMap["spots"]])
+        self.app.padKey = "inventado"
+        self.assertEqual(self.app.padKey, "classic")
+
+    def test_sticks(self):
+        self.app.setSpot("nunchuk_stick", "right")
+        self.assertEqual(self.guardado()["profiles"][self.app.editProfile]["nunchuk_stick"], "right")
+        self.assertEqual(self.spot("nunchuk_stick")["text"], wg.STICK_TARGETS["right"])
+        self.app.deadzone = 0.9  # se limita a 0,4
+        self.assertEqual(self.guardado()["profiles"][self.app.editProfile]["deadzone"], 0.4)
+
+    def test_duplicar_renombrar_restaurar(self):
+        self.app.editProfile = "Geometry Dash"
+        self.app.setSpot("A", "Y")
+        self.assertEqual(self.app.duplicateProfile("Copia"), "")
+        self.assertEqual(self.guardado()["profiles"]["Copia"]["buttons"]["A"], "Y")
+        self.app.activeProfile = "Copia"
+        self.assertEqual(self.app.renameProfile("Roblox"), "Ya hay un perfil con ese nombre")
+        self.assertEqual(self.app.renameProfile("Mío"), "")
+        cfg = self.guardado()
+        self.assertNotIn("Copia", cfg["profiles"])
+        self.assertEqual((cfg["active"], self.app.editProfile), ("Mío", "Mío"))
+        self.app.editProfile = "Geometry Dash"
+        self.app.resetProfile()
+        self.assertEqual(self.guardado()["profiles"]["Geometry Dash"],
+                         wg.default_config()["profiles"]["Geometry Dash"])
+
+    def test_asistente(self):
+        import types
+        puente = types.SimpleNamespace(aprendidos=[], aprender=False)
+        self.motor.bridge = puente
+        self.assertFalse(self.app.learnStart())  # sin Wiimotes no hay a quién escuchar
+        self.app._players = [{"number": 1, "name": "Jugador 1", "profile": self.app.editProfile}]
+        self.assertTrue(self.app.learnStart())
+        self.assertTrue(puente.aprender)
+        puente.aprendidos.append("2")
+        self.assertEqual(self.app.learnTake(), ["2"])
+        self.assertEqual(self.app.learnTake(), [])
+        self.assertFalse(self.app.learnAssign("left", "2")["ok"])  # un botón para un stick
+        self.assertEqual(self.app.learnAssign("A", "2"), {"ok": True, "text": "«2» del Wiimote"})
+        botones = self.guardado()["profiles"][self.app.editProfile]["buttons"]
+        self.assertEqual((botones["2"], botones["A"]), ("A", "none"))
+        self.app.learnUndo()
+        self.assertFalse(puente.aprender)
+        self.assertEqual(self.guardado()["profiles"][self.app.editProfile]["buttons"]["A"], "A")
 
     def test_perfil_en_uso(self):
         self.app.activeProfile = "Rocket League"
@@ -87,13 +138,12 @@ class Ventana(unittest.TestCase):
         self.app.activeProfile = "No existe"
         self.assertEqual(self.guardado()["active"], "Rocket League")
 
-    def test_nuevo_perfil_copia_el_que_se_edita(self):
+    def test_nuevo_perfil_con_el_layout_recomendado(self):
         self.app.editProfile = "Geometry Dash"
         self.assertEqual(self.app.newProfile("  "), "Escribe un nombre")
         self.assertEqual(self.app.newProfile("Geometry Dash"), "Ya hay un perfil con ese nombre")
         self.assertEqual(self.app.newProfile("Mi juego"), "")
-        cfg = self.guardado()
-        self.assertEqual(cfg["profiles"]["Mi juego"], cfg["profiles"]["Geometry Dash"])
+        self.assertEqual(self.guardado()["profiles"]["Mi juego"], wg.new_profile())
         self.assertEqual(self.app.editProfile, "Mi juego")
 
     def test_borrar_el_perfil_en_uso(self):
@@ -109,13 +159,6 @@ class Ventana(unittest.TestCase):
         unico = self.app.profiles[0]
         self.app.deleteProfile(unico)
         self.assertEqual(self.app.profiles, [unico])
-
-    def test_sticks(self):
-        self.app.setStick("nunchuk_stick", "right")
-        p = self.guardado()["profiles"][self.app.editProfile]
-        self.assertEqual(p["nunchuk_stick"], "right")
-        self.app.setStick("nunchuk_stick", "gyro")  # no es un destino de stick
-        self.assertEqual(self.guardado()["profiles"][self.app.editProfile]["nunchuk_stick"], "right")
 
     def test_modo_mouse(self):
         self.app.mouseCombo = "1+2"

@@ -499,26 +499,13 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.margins: 16
                         spacing: 12
-                        OptionRow {
-                            label: "Perfil en uso"
-                            options: app.profiles.map(n => ({ id: n, label: n }))
-                            value: app.activeProfile
-                            onPicked: id => app.activeProfile = id
-                        }
-                        Rectangle { Layout.fillWidth: true; height: 1; color: t.border }
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 12
-                            Label { text: "Editando"; color: t.text; Layout.fillWidth: true }
-                            SoftButton { text: "Nuevo"; glyph: ""; onClicked: { newName.text = ""; newError.text = ""; newDialog.open() } }
-                            SoftButton {
-                                text: "Borrar"; glyph: ""; danger: true
-                                enabled: app.profiles.length > 1
-                                onClicked: deleteDialog.open()
-                            }
+                            spacing: 10
                             Combo {
                                 id: editCombo
-                                Layout.preferredWidth: 240
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 380
                                 model: app.profiles
                                 Component.onCompleted: currentIndex = find(app.editProfile)
                                 onActivated: app.editProfile = currentText
@@ -527,63 +514,129 @@ ApplicationWindow {
                                     function onConfigChanged() { editCombo.currentIndex = editCombo.find(app.editProfile) }
                                 }
                             }
-                        }
-                    }
-                }
-
-                Repeater {
-                    model: app.buttonSections
-                    ColumnLayout {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        spacing: 8
-                        SectionTitle { text: modelData.title }
-                        Card {
-                            Layout.fillWidth: true
-                            implicitHeight: rowsCol.implicitHeight + 24
-                            ColumnLayout {
-                                id: rowsCol
-                                anchors.fill: parent
-                                anchors.margins: 12
-                                anchors.leftMargin: 16
-                                anchors.rightMargin: 16
-                                spacing: 6
-                                Repeater {
-                                    model: modelData.rows
-                                    OptionRow {
-                                        required property var modelData
-                                        label: modelData.label
-                                        options: app.targetOptions
-                                        value: modelData.target
-                                        onPicked: id => app.setButton(modelData.source, id)
+                            Item { Layout.fillWidth: true }
+                            SoftButton { text: "Nuevo"; glyph: ""; onClicked: nameDialog.ask("new") }
+                            SoftButton {
+                                id: moreBtn
+                                text: t.icons === "" ? "Más ▾" : ""
+                                glyph: ""
+                                onClicked: moreMenu.open()
+                                Menu {
+                                    id: moreMenu
+                                    y: moreBtn.height + 4
+                                    MenuItem { text: "Duplicar…"; onTriggered: nameDialog.ask("duplicate") }
+                                    MenuItem { text: "Renombrar…"; onTriggered: nameDialog.ask("rename") }
+                                    MenuItem { text: "Restaurar valores"; onTriggered: app.resetProfile() }
+                                    MenuSeparator {}
+                                    MenuItem {
+                                        text: "Borrar…"
+                                        enabled: app.profiles.length > 1
+                                        onTriggered: deleteDialog.open()
                                     }
                                 }
                             }
                         }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: t.border }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "Perfil por defecto"; color: t.text }
+                                Sub {
+                                    Layout.fillWidth: true
+                                    text: "Lo usan los Wiimotes que no tienen un perfil elegido"
+                                          + (app.profileUsers !== "" ? ". " + app.profileUsers : "")
+                                }
+                            }
+                            Toggle {
+                                checked: app.activeProfile === app.editProfile
+                                enabled: !checked
+                                onToggled: { app.activeProfile = app.editProfile; checked = Qt.binding(() => app.activeProfile === app.editProfile) }
+                            }
+                        }
                     }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    SectionTitle { text: "Botones" }
+                    Item { Layout.fillWidth: true }
+                    Row {
+                        spacing: 0
+                        Repeater {
+                            model: app.padKeys
+                            delegate: Button {
+                                id: segBtn
+                                required property var modelData
+                                required property int index
+                                readonly property bool on: app.padKey === modelData.id
+                                implicitHeight: 34
+                                leftPadding: 14
+                                rightPadding: 14
+                                contentItem: Label {
+                                    text: segBtn.modelData.label
+                                    color: t.text
+                                    font.weight: segBtn.on ? Font.DemiBold : Font.Normal
+                                }
+                                background: Rectangle {
+                                    color: segBtn.on ? t.chip : segBtn.hovered ? t.cardHover : t.card
+                                    border.color: t.border
+                                    radius: 6
+                                }
+                                onClicked: app.padKey = modelData.id
+                            }
+                        }
+                    }
+                    AccentButton { text: "Configurar con tu mando"; glyph: ""; onClicked: learnDialog.start() }
+                }
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: padMap.implicitHeight + 32
+                    PadMap {
+                        id: padMap
+                        x: 16; y: 16
+                        width: parent.width - 32
+                        model: app.padMap
+                        fg: t.text
+                        accent: t.accent
+                        chipBg: t.chip
+                        chipHover: t.border
+                        textColor: t.text
+                        fontFamily: t.font
+                        onPicked: (spot, chip) => targetPicker.show(spot, chip)
+                    }
+                }
+                Sub {
+                    Layout.fillWidth: true
+                    text: "Toca una etiqueta (o el botón en el dibujo) para elegir qué hace. Con «Configurar con tu mando» vas paso a paso apretando los botones en tu mando."
                 }
 
                 SectionTitle { text: "Sticks" }
                 Card {
                     Layout.fillWidth: true
-                    implicitHeight: sticksCol.implicitHeight + 24
-                    ColumnLayout {
-                        id: sticksCol
+                    implicitHeight: dzRow.implicitHeight + 32
+                    RowLayout {
+                        id: dzRow
                         anchors.fill: parent
-                        anchors.margins: 12
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        spacing: 6
-                        Repeater {
-                            model: app.stickRows
-                            OptionRow {
-                                required property var modelData
-                                label: modelData.label
-                                options: app.stickOptions
-                                value: modelData.target
-                                onPicked: id => app.setStick(modelData.key, id)
-                            }
+                        anchors.margins: 16
+                        spacing: 12
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: "Zona muerta"; color: t.text }
+                            Sub { text: "Cuánto hay que mover el stick (del Nunchuk o del Classic) para que cuente"; Layout.fillWidth: true }
                         }
+                        Slider_ {
+                            id: dz
+                            Layout.preferredWidth: 220
+                            from: 0; to: 0.4; stepSize: 0.01
+                            value: app.deadzone
+                            onMoved: app.deadzone = value
+                        }
+                        Label { text: Math.round(dz.value * 100) + " %"; color: t.sub; Layout.preferredWidth: 40 }
                     }
                 }
                 Item { implicitHeight: 24 }
@@ -878,32 +931,355 @@ ApplicationWindow {
         }
     }
 
+    // Nombre para un perfil nuevo, duplicado o renombrado
     Dialog_ {
-        id: newDialog
-        title: "Nuevo perfil"
+        id: nameDialog
+        property string mode: "new"
+        function ask(m) {
+            mode = m
+            nameField.text = m === "new" ? "Mi perfil" : m === "duplicate" ? app.editProfile + " (copia)" : app.editProfile
+            nameError.text = ""
+            open()
+            nameField.selectAll()
+            nameField.forceActiveFocus()
+        }
+        title: mode === "new" ? "Nuevo perfil" : mode === "duplicate" ? "Duplicar perfil" : "Renombrar perfil"
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
-            Sub { Layout.fillWidth: true; text: "Empieza como una copia de «" + app.editProfile + "»." }
+            Sub {
+                Layout.fillWidth: true
+                visible: nameDialog.mode !== "rename"
+                text: nameDialog.mode === "new" ? "Empieza con el layout recomendado." : "Empieza como una copia de «" + app.editProfile + "»."
+            }
             TextField {
-                id: newName
+                id: nameField
                 Layout.fillWidth: true
                 placeholderText: "Nombre (p. ej. el juego)"
                 color: t.text
-                onAccepted: createBtn.clicked()
+                onAccepted: nameOk.clicked()
             }
-            Label { id: newError; color: t.danger; visible: text !== "" }
+            Label { id: nameError; color: t.danger; visible: text !== "" }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10
-                SoftButton { text: "Cancelar"; onClicked: newDialog.close() }
+                SoftButton { text: "Cancelar"; onClicked: nameDialog.close() }
                 AccentButton {
-                    id: createBtn
-                    text: "Crear"
+                    id: nameOk
+                    text: nameDialog.mode === "new" ? "Crear" : nameDialog.mode === "duplicate" ? "Duplicar" : "Renombrar"
                     onClicked: {
-                        newError.text = app.newProfile(newName.text)
-                        if (newError.text === "") newDialog.close()
+                        const n = nameField.text
+                        nameError.text = nameDialog.mode === "new" ? app.newProfile(n)
+                                       : nameDialog.mode === "duplicate" ? app.duplicateProfile(n) : app.renameProfile(n)
+                        if (nameError.text === "") nameDialog.close()
                     }
+                }
+            }
+        }
+    }
+
+    // Qué hace un botón: los destinos del mando de Xbox (A/B/X/Y con sus colores), como TargetGrid
+    Popup {
+        id: targetPicker
+        property var spot: null
+        property Item chip: null
+        function show(sp, c) {
+            spot = sp
+            chip = c
+            padMap.hover = sp.src
+            open()
+            Qt.callLater(place)
+        }
+        // Debajo de la etiqueta; si no cabe, encima; y siempre dentro de la ventana.
+        function place() {
+            if (!chip)
+                return
+            const top = chip.mapToItem(win.contentItem, 0, 0)
+            const h = height
+            x = Math.max(8, Math.min(top.x, win.width - width - 8))
+            if (top.y + chip.height + 6 + h <= win.height - 8)
+                y = top.y + chip.height + 6
+            else if (top.y - 6 - h >= 8)
+                y = top.y - 6 - h
+            else
+                y = Math.max(8, win.height - h - 8)
+        }
+        onClosed: padMap.hover = ""
+        onHeightChanged: if (visible) place()
+        onOpened: place()
+        width: 340
+        padding: 14
+        modal: false
+        background: Rectangle { color: t.card; radius: 10; border.color: t.border }
+        readonly property var faceColors: ({ A: "#2ec27e", B: "#e01b24", X: "#3584e4", Y: "#f6d32d" })
+        function pick(value) {
+            app.setSpot(spot.src, value)
+            close()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                text: targetPicker.spot ? "Qué hace «" + targetPicker.spot.title + "»" : ""
+                color: t.text
+                font.weight: Font.DemiBold
+            }
+            // sticks: una lista
+            Repeater {
+                model: targetPicker.spot && targetPicker.spot.kind === "stick" ? app.stickTargets : []
+                delegate: SoftButton {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.label
+                    background: Rectangle {
+                        radius: 6
+                        color: parent.hovered ? t.cardHover : t.card
+                        border.color: targetPicker.spot && targetPicker.spot.value === modelData.id ? t.accent : t.border
+                        border.width: targetPicker.spot && targetPicker.spot.value === modelData.id ? 2 : 1
+                    }
+                    onClicked: targetPicker.pick(modelData.id)
+                }
+            }
+            // botones: por secciones
+            Repeater {
+                model: targetPicker.spot && targetPicker.spot.kind !== "stick" ? app.targetSections : []
+                delegate: ColumnLayout {
+                    id: sec
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: sec.modelData.title; color: t.sub; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Repeater {
+                            model: sec.modelData.items
+                            delegate: Button {
+                                id: tb
+                                required property var modelData
+                                readonly property bool current: targetPicker.spot !== null && targetPicker.spot.value === modelData.id
+                                width: modelData.face ? 40 : 52
+                                height: 36
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 500
+                                ToolTip.text: modelData.tip
+                                contentItem: Label {
+                                    text: tb.modelData.label
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.weight: Font.Bold
+                                    color: tb.modelData.face ? (tb.modelData.id === "Y" ? "#1e1e1e" : "white") : t.text
+                                }
+                                background: Rectangle {
+                                    radius: tb.modelData.face ? 18 : 6
+                                    color: tb.modelData.face ? targetPicker.faceColors[tb.modelData.id]
+                                           : tb.current ? Qt.rgba(t.accent.r, t.accent.g, t.accent.b, 0.3)
+                                           : tb.hovered ? t.cardHover : t.chip
+                                    opacity: tb.modelData.face && !tb.current && !tb.hovered ? 0.8 : 1
+                                    border.color: tb.current ? t.accent : "transparent"
+                                    border.width: 3
+                                }
+                                onClicked: targetPicker.pick(modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+            SoftButton {
+                visible: targetPicker.spot !== null && targetPicker.spot.kind !== "stick"
+                Layout.fillWidth: true
+                text: "Nada (desactivar)"
+                onClicked: targetPicker.pick("none")
+            }
+        }
+    }
+
+    // Asistente «Configurar con tu mando», como LearnDialog de Linux: ilumina un botón del
+    // mando de Xbox y espera a que aprietes en tu mando el que quieres para él.
+    Dialog_ {
+        id: learnDialog
+        width: 520
+        title: "Configurar con tu mando"
+        closePolicy: Popup.CloseOnEscape
+        property string state_: "waiting"   // waiting · steps · summary
+        property int index: 0
+        property bool busy: false
+        property var done: ({})
+        property bool undone: false
+        readonly property var steps: app.learnSteps
+        readonly property var step: steps[Math.min(index, steps.length - 1)]
+        readonly property var faceColors: ({ A: "#2ec27e", B: "#e01b24", X: "#3584e4", Y: "#f6d32d" })
+
+        function start() {
+            index = 0; busy = false; done = ({}); undone = false
+            state_ = "waiting"
+            check()
+            open()
+        }
+        function check() {
+            if (state_ === "summary")
+                return
+            if (app.players.length === 0) {
+                app.learnStop()
+                state_ = "waiting"
+            } else if (state_ === "waiting" && app.learnStart()) {
+                state_ = "steps"
+                go(index)
+            }
+        }
+        function go(i) {
+            if (i < 0)
+                return
+            if (i >= steps.length) {
+                finish()
+                return
+            }
+            index = i
+            busy = false
+            result.text = app.learnCurrent(steps[i].target)
+            result.color = t.text
+            app.learnTake()  // lo apretado antes de este paso no cuenta
+        }
+        function pressed(src) {
+            const r = app.learnAssign(step.target, src)
+            if (!r.ok) {
+                result.text = r.text
+                result.color = t.warn
+                return
+            }
+            const d = Object.assign({}, done)  // objeto nuevo: si no, QML no avisa del cambio
+            d[index] = step.label + " ← " + r.text
+            done = d
+            busy = true
+            result.text = "Listo: " + r.text + " → " + step.label
+            result.color = t.ok
+            settle.restart()
+        }
+        function finish() {
+            app.learnStop()
+            state_ = "summary"
+        }
+        onClosed: if (!undone) app.learnFinish()
+
+        Timer { interval: 40; repeat: true; running: learnDialog.visible && learnDialog.state_ === "steps"
+            onTriggered: {
+                const srcs = app.learnTake()
+                for (const src of srcs)
+                    if (!learnDialog.busy) learnDialog.pressed(src)
+            }
+        }
+        Timer { interval: 1000; repeat: true; running: learnDialog.visible; onTriggered: learnDialog.check() }
+        Timer { id: settle; interval: 450; onTriggered: learnDialog.go(learnDialog.index + 1) }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+
+            // esperando un Wiimote
+            ColumnLayout {
+                visible: learnDialog.state_ === "waiting"
+                Layout.fillWidth: true
+                spacing: 8
+                Label { text: "Enciende tu Wiimote"; color: t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+                Sub { Layout.fillWidth: true; text: "Pulsa 1+2. Con el Nunchuk o el Classic enchufados si los vas a usar." }
+            }
+
+            // pasos
+            ColumnLayout {
+                visible: learnDialog.state_ === "steps"
+                Layout.fillWidth: true
+                spacing: 10
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 4; radius: 2; color: t.chip
+                    Rectangle { width: parent.width * learnDialog.index / learnDialog.steps.length; height: 4; radius: 2; color: t.accent }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 120
+                    radius: 10
+                    color: t.bg
+                    border.color: t.border
+                    Rectangle {
+                        id: lit
+                        anchors.centerIn: parent
+                        readonly property string face: learnDialog.step ? learnDialog.step.face : ""
+                        width: face !== "" ? 64 : Math.max(96, litLabel.implicitWidth + 36)
+                        height: face !== "" ? 64 : 48
+                        radius: face !== "" ? 32 : 10
+                        color: face !== "" ? learnDialog.faceColors[face] : t.accent
+                        SequentialAnimation on opacity {
+                            running: learnDialog.state_ === "steps" && !learnDialog.busy
+                            loops: Animation.Infinite
+                            alwaysRunToEnd: true
+                            NumberAnimation { to: 0.45; duration: 550 }
+                            NumberAnimation { to: 1; duration: 550 }
+                        }
+                        Label {
+                            id: litLabel
+                            anchors.centerIn: parent
+                            text: lit.face !== "" ? lit.face : (learnDialog.step ? learnDialog.step.label.split(" (")[0] : "")
+                            color: lit.face === "Y" ? "#1e1e1e" : "white"
+                            font.pixelSize: lit.face !== "" ? 28 : 18
+                            font.weight: Font.ExtraBold
+                        }
+                    }
+                }
+                Label { text: "Paso " + (learnDialog.index + 1) + " de " + learnDialog.steps.length; color: t.sub; font.pixelSize: 12 }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: t.text
+                    font.pixelSize: 20
+                    font.weight: Font.Bold
+                    text: !learnDialog.step ? "" : learnDialog.step.stick
+                          ? "Mueve el stick que quieres usar como " + learnDialog.step.label.toLowerCase()
+                          : "Aprieta el botón que quieres para " + learnDialog.step.label
+                }
+                Sub {
+                    Layout.fillWidth: true
+                    text: learnDialog.step && learnDialog.step.stick
+                          ? "El del Nunchuk o uno de los del Classic. Si no quieres ninguno, salta este paso."
+                          : "En tu Wiimote (como lo tengas, de lado o no), el Nunchuk o el Classic."
+                }
+                Label { id: result; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: t.text; font.weight: Font.DemiBold }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    SoftButton { Layout.fillWidth: true; text: "Anterior"; enabled: learnDialog.index > 0; onClicked: learnDialog.go(learnDialog.index - 1) }
+                    SoftButton { Layout.fillWidth: true; text: "Saltar"; onClicked: learnDialog.go(learnDialog.index + 1) }
+                }
+            }
+
+            // resumen
+            ColumnLayout {
+                visible: learnDialog.state_ === "summary"
+                Layout.fillWidth: true
+                spacing: 8
+                Label { text: "¡Listo!"; color: t.text; font.pixelSize: 20; font.weight: Font.Bold }
+                Repeater {
+                    model: Object.keys(learnDialog.done).sort((a, b) => a - b).map(k => learnDialog.done[k])
+                    delegate: Label { required property string modelData; text: modelData; color: t.text }
+                }
+                Sub { visible: Object.keys(learnDialog.done).length === 0; text: "No cambiaste nada." }
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SoftButton {
+                    visible: learnDialog.state_ === "summary" && Object.keys(learnDialog.done).length > 0
+                    text: "Deshacer todo"
+                    onClicked: { learnDialog.undone = true; app.learnUndo(); learnDialog.close() }
+                }
+                SoftButton {
+                    visible: learnDialog.state_ !== "summary"
+                    text: "Cerrar"
+                    onClicked: learnDialog.state_ === "steps" ? learnDialog.finish() : learnDialog.close()
+                }
+                AccentButton {
+                    visible: learnDialog.state_ === "summary"
+                    text: "Terminar"
+                    onClicked: learnDialog.close()
                 }
             }
         }
@@ -915,7 +1291,7 @@ ApplicationWindow {
         ColumnLayout {
             anchors.fill: parent
             spacing: 16
-            Sub { Layout.fillWidth: true; text: "Se borra «" + app.editProfile + "». No se puede deshacer." }
+            Sub { Layout.fillWidth: true; text: "Se borra «" + app.editProfile + "». Los Wiimotes que lo usaban pasarán al perfil por defecto." }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10

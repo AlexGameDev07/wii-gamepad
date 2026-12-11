@@ -266,6 +266,20 @@ class Puente(Base):
         self.assertFalse(p.idle_off)
         self.assertNotIn("bluetoothctl", salida.getvalue())
 
+    def test_asistente_detecta_sin_mandar_al_juego(self):
+        self.conectar()
+        self.bridge.aprender = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.check_learning()
+        self.pulsar(A, SOLTAR)
+        self.assertEqual(self.bridge.aprendidos, ["A"])
+        self.assertEqual(self.gamepad.botones, set())
+        self.bridge.aprender = False
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.check_learning()
+        self.pulsar(A)
+        self.assertIn("A", self.gamepad.botones)
+
     def test_pila(self):
         p = self.conectar()
         antes = len(self.mando.escritos)

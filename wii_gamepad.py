@@ -1654,6 +1654,9 @@ class Bridge:
         except (OSError, ValueError, KeyError, TypeError):
             on = False
             LEARN.unlink(missing_ok=True)
+        self.set_learning(on)
+
+    def set_learning(self, on):
         if on != self.learning:
             self.learning = on
             for p in self.players.values():
