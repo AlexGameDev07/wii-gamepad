@@ -537,21 +537,29 @@ class PlayerWindows(wg.Player):
         self.pad.syn()
 
     def cambiar_extension(self, nombre):
+        ahora = time.monotonic()
         for viejo in list(self.extras):
             del self.extras[viejo]
             self.forget_extra(viejo)
-            print(f"[{self.label}] {'Nunchuk' if viejo == wg.NUNCHUK else 'Classic Controller'} desconectado")
-        if nombre == "classic":
+            self.unplugged[viejo] = ahora  # el aviso espera un poco, como en Linux (UNPLUG_GRACE)
+        nuevo = {"classic": wg.CLASSIC, "nunchuk": wg.NUNCHUK}.get(nombre)
+        if nuevo == wg.CLASSIC:
             self.extras[wg.CLASSIC] = True
             self.classic_center = {}
             self.make_axes()
-            print(f"[{self.label}] Classic Controller conectado")
-        elif nombre == "nunchuk":
+        elif nuevo == wg.NUNCHUK:
             self.extras[wg.NUNCHUK] = True
             self.reposo_nunchuk = True
-            print(f"[{self.label}] Nunchuk conectado")
         elif nombre:
             print(f"[{self.label}] Accesorio desconocido conectado: no se lee")
+        if nuevo:
+            que = "Nunchuk" if nuevo == wg.NUNCHUK else "Classic Controller"
+            if self.unplugged.pop(nuevo, None) is not None:
+                # Volvió enseguida: falso contacto del enchufe. Sin aviso de quitar ni de poner.
+                print(f"[{self.label}] {que}: se soltó un instante (¿enchufe flojo?)")
+            else:
+                print(f"[{self.label}] {que} conectado")
+                self.bridge.notify("nunchuk", f"{self.label}: {que} conectado", player=self)
         self.bridge.state_dirty = True
 
     def tick(self, now):
@@ -587,6 +595,7 @@ class BridgeWindows(wg.Bridge):
         self.desconectar = desconectar  # desconectar(ruta) -> True si cortó el Bluetooth del Wiimote
         self.dormidos = {}  # ruta -> cuándo volver a probarla
         self.al_esperar = None  # se llama en cada vuelta (las teclas de la consola)
+        self.al_notificar = None  # al_notificar(título, texto, urgencia): la ventana muestra el aviso
         self.salir = False
         super().__init__(pad, mouse, config_path)
         self.kb = TecladoWindows(mouse.tap, self.keyboard_shortcuts)
@@ -598,7 +607,14 @@ class BridgeWindows(wg.Bridge):
         self.state_dirty = False  # lo lee la ventana, que aún no existe en Windows
 
     def notify(self, event, summary=None, body="", urgency="normal", wait=False, player=None):
-        pass  # los avisos ya salen en la consola
+        """Como en Linux: sonido en la PC y, si está activada para ese evento, una notificación
+        (la muestra la ventana desde la bandeja; en la consola basta con lo que se imprime)."""
+        if self.notifications.get(event) and self.al_notificar:
+            try:
+                self.al_notificar(summary or wg.SOUND_EVENTS[event], body, urgency)
+            except Exception as err:
+                print(f"No se pudo mostrar la notificación ({err})")
+        sonar(self.sounds.get(event))
 
     def pad_for(self, number):
         if number not in self.pads:
@@ -684,6 +700,38 @@ class BridgeWindows(wg.Bridge):
                     timeout = min(timeout, self.kb.tick(now))
             # Despierta al menos cada 0,2 s para atender las teclas.
             self.esperar([p.wiimote.mando for p in self.players.values()], max(0.0, min(timeout, 0.2)))
+
+
+# --- sonidos de los avisos --------------------------------------------------------------
+
+# Windows solo reproduce WAV sin instalar nada (winsound): los sonidos incluidos (.ogg) tienen
+# su copia en sonidos/wav/. Los del usuario, en su carpeta de sonidos, tienen que ser .wav.
+SONIDOS_WAV = wg.Path(getattr(sys, "_MEIPASS", wg.Path(__file__).resolve().parent)) / "sonidos" / "wav"
+
+
+def ruta_sonido(nombre):
+    """El .wav que suena para un sonido de la configuración, o None."""
+    if not nombre:
+        return None
+    propio = wg.sound_path(nombre)
+    if propio and propio.suffix.lower() == ".wav":
+        return propio
+    copia = SONIDOS_WAV / (wg.Path(nombre).stem + ".wav")
+    return copia if copia.is_file() else None
+
+
+def sonar(nombre, reproducir=None):
+    ruta = ruta_sonido(nombre)
+    if ruta is None:
+        return False
+    try:
+        if reproducir is None:
+            import winsound
+            reproducir = lambda r: winsound.PlaySound(str(r), winsound.SND_FILENAME | winsound.SND_ASYNC)  # noqa: E731
+        reproducir(ruta)
+        return True
+    except (ImportError, RuntimeError, OSError):
+        return False
 
 
 def desconectar_ruta(ruta):

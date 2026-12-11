@@ -751,6 +751,69 @@ ApplicationWindow {
                     }
                 }
 
+                SectionTitle { text: "Avisos" }
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: alertCol.implicitHeight + 32
+                    ColumnLayout {
+                        id: alertCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 10
+                        Sub { text: "Cada aviso puede sonar en la PC y mostrar una notificación."; Layout.fillWidth: true }
+                        Repeater {
+                            model: app.alertRows
+                            delegate: ColumnLayout {
+                                id: alertRow
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Rectangle { visible: alertRow.index > 0; Layout.fillWidth: true; height: 1; color: t.border }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Label { text: alertRow.modelData.label; color: t.text; Layout.fillWidth: true; elide: Text.ElideRight }
+                                    Combo {
+                                        id: soundCombo
+                                        Layout.preferredWidth: 190
+                                        model: app.soundOptions
+                                        textRole: "label"
+                                        valueRole: "id"
+                                        Component.onCompleted: currentIndex = Math.max(0, indexOfValue(alertRow.modelData.sound))
+                                        onActivated: app.setSound(alertRow.modelData.id, currentValue)
+                                    }
+                                    SoftButton {
+                                        glyph: "\uE768"
+                                        text: t.icons === "" ? "▶" : ""
+                                        enabled: alertRow.modelData.sound !== ""
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: "Escuchar"
+                                        onClicked: app.playSound(alertRow.modelData.sound)
+                                    }
+                                    Label { text: "Notificación"; color: t.sub }
+                                    Toggle {
+                                        checked: alertRow.modelData.notify
+                                        onToggled: app.setNotify(alertRow.modelData.id, checked)
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: t.border }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "Tus sonidos"; color: t.text }
+                                Sub { text: "Copia archivos .wav a " + app.soundFolder; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                            }
+                            SoftButton { text: "Abrir carpeta"; onClicked: app.openSoundFolder() }
+                        }
+                    }
+                }
+
                 SectionTitle { text: "Acerca de" }
                 Card {
                     Layout.fillWidth: true

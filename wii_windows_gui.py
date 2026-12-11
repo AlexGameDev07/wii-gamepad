@@ -51,6 +51,7 @@ class Motor:
         self.config = config
         self.bridge = self.emparejador = self.hilo = None
         self.error = self.aviso = ""
+        self.al_notificar = None  # lo pone main(): los avisos del puente como notificación de Windows
 
     def arrancar(self):
         try:
@@ -66,6 +67,7 @@ class Motor:
                                        rutas=lambda: wp.rutas_hid(hid, setupapi),
                                        abrir=lambda ruta: wp.abrir_wiimote(hid, kernel32, ruta),
                                        esperar=ww.esperar_windows(kernel32), desconectar=ww.desconectar_ruta)
+        self.bridge.al_notificar = lambda *aviso: self.al_notificar and self.al_notificar(*aviso)
         try:
             api = wp.cargar_api()
             if next(wp.radios(api), None):
@@ -205,6 +207,7 @@ class App(QObject):
     themeChanged = Signal()
     startupChanged = Signal()
     toast = Signal(str)
+    notificar = Signal(str, str, str)  # título, texto, urgencia: lo emite el puente desde su hilo
 
     def __init__(self, motor, config, ruta_registro=None):
         super().__init__()
@@ -471,6 +474,47 @@ class App(QObject):
 
     idleTimeout = Property(str, _get_idle, _set_idle, notify=configChanged)
 
+    # --- avisos (como la página «Avisos» de Linux)
+    @Property("QVariantList", notify=configChanged)
+    def soundOptions(self):
+        # En Windows suenan los .wav: los incluidos (con su copia en sonidos/wav) y los del usuario.
+        nombres = [n for n in wg.sound_files() if ww.ruta_sonido(n)]
+        return [{"id": "", "label": "— Ninguno —"}] + [{"id": n, "label": n.rsplit(".", 1)[0]} for n in nombres]
+
+    @Property("QVariantList", notify=configChanged)
+    def alertRows(self):
+        return [{"id": k, "label": v, "sound": self.cfg["sounds"].get(k, ""),
+                 "notify": bool(self.cfg["notifications"].get(k))} for k, v in wg.SOUND_EVENTS.items()]
+
+    @Slot(str, str)
+    def setSound(self, event, name):
+        if self.cfg["sounds"].get(event) != name:
+            self.cfg["sounds"][event] = name
+            self._guardar()
+        ww.sonar(name)
+
+    @Slot(str, bool)
+    def setNotify(self, event, on):
+        if bool(self.cfg["notifications"].get(event)) != on:
+            self.cfg["notifications"][event] = on
+            self._guardar()
+            if on:  # muestra cómo se verá
+                self.notificar.emit(wg.SOUND_EVENTS[event], "Así se verá este aviso.", "normal")
+
+    @Slot(str)
+    def playSound(self, name):
+        ww.sonar(name)
+
+    @Slot()
+    def openSoundFolder(self):
+        carpeta = wg.SOUND_DIRS[0]
+        carpeta.mkdir(parents=True, exist_ok=True)
+        self.openUrl(QUrl.fromLocalFile(str(carpeta)).toString())
+
+    @Property(str, constant=True)
+    def soundFolder(self):
+        return str(wg.SOUND_DIRS[0])
+
     def _get_startup(self):
         return inicio_con_windows()
 
@@ -643,6 +687,10 @@ def main(argv=None):
 
     icono = bandeja(app, ventana, motor)
     if icono:
+        iconos = {"critical": QSystemTrayIcon.MessageIcon.Warning}
+        backend.notificar.connect(lambda titulo, texto, urgencia: icono.showMessage(
+            titulo, texto, iconos.get(urgencia, QSystemTrayIcon.MessageIcon.Information), 4000))
+        motor.al_notificar = backend.notificar.emit
         avisado = []
 
         def al_cerrar():

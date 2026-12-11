@@ -49,7 +49,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --windowed --name WiiGamepad
           --icon packaging/windows/wii-gamepad.ico
-          --add-data "qml;qml" --add-data "wii-gamepad.svg;."
+          --add-data "qml;qml" --add-data "wii-gamepad.svg;." --add-data "sonidos;sonidos"
           --collect-binaries vgamepad --collect-data vgamepad
           --hidden-import vgamepad.win.virtual_gamepad --hidden-import PySide6.QtSvg
           wii_windows_gui.py

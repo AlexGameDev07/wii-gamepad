@@ -462,11 +462,28 @@ class Nunchuk(Base):
         self.mando.reportes.append(estado(False))
         with contextlib.redirect_stdout(salida):
             p.leer()
+            self.assertNotIn("Nunchuk desconectado", salida.getvalue())  # espera, como en Linux
+            p.tick(time.monotonic() + wg.UNPLUG_GRACE + 0.1)
         self.assertIn("Nunchuk desconectado", salida.getvalue())
         self.assertNotIn(wg.NUNCHUK, p.extras)
         self.assertEqual(self.gamepad.botones, set())
         self.assertEqual(self.gamepad.estado["l"], (0, 0))
         self.assertEqual(self.mando.escritos[-1], wp.MODO_BOTONES)
+
+    def test_falso_contacto_sin_avisos(self):
+        p = self.enchufar()
+        avisos = []
+        self.bridge.notify = lambda evento, *a, **k: avisos.append(evento)
+        salida = io.StringIO()
+        self.mando.reportes.extend((estado(False), estado(True), id_leido((0, 0, 0xA4, 0x20, 0, 0)),
+                                    con_classic(REPOSO_NUNCHUK)))
+        with contextlib.redirect_stdout(salida):
+            p.leer()
+            p.tick(time.monotonic() + wg.UNPLUG_GRACE + 0.1)
+        self.assertIn(wg.NUNCHUK, p.extras)
+        self.assertIn("se soltó un instante", salida.getvalue())
+        self.assertNotIn("desconectado", salida.getvalue())
+        self.assertEqual(avisos, [])
 
     def test_modo_mouse_con_el_stick(self):
         self.enchufar()
@@ -572,6 +589,33 @@ class Teclado(Base):
         kb._abrir_osk = lambda: abiertos.append(True)
         kb.show()
         self.assertEqual((abiertos, kb.visible), ([True], False))
+
+
+class Avisos(Base):
+    def test_sonido_y_notificacion_al_conectar(self):
+        sonidos, notas = [], []
+        ww.sonar, original = (lambda nombre: sonidos.append(nombre)), ww.sonar
+        try:
+            self.bridge.al_notificar = lambda *aviso: notas.append(aviso)
+            self.conectar()
+        finally:
+            ww.sonar = original
+        self.assertEqual(sonidos, ["maximize_006.ogg"])
+        self.assertEqual(notas, [("Jugador 1 conectado", "Mando virtual 1", "normal")])
+
+    def test_sin_notificacion_si_esta_apagada(self):
+        notas = []
+        self.bridge.al_notificar = lambda *aviso: notas.append(aviso)
+        self.bridge.notify("mouse", "modo mouse")  # apagada por defecto
+        self.assertEqual(notas, [])
+
+    def test_los_sonidos_incluidos_tienen_su_wav(self):
+        for ogg in (ROOT / "sonidos").glob("*.ogg"):
+            self.assertIsNotNone(ww.ruta_sonido(ogg.name), ogg.name)
+        sonados = []
+        self.assertTrue(ww.sonar("bong_001.ogg", reproducir=sonados.append))
+        self.assertEqual(sonados[0].name, "bong_001.wav")
+        self.assertFalse(ww.sonar(""))
 
 
 class SendInput(unittest.TestCase):
