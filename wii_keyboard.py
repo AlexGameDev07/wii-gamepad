@@ -18,7 +18,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from evdev import ecodes as e
+try:
+    from evdev import ecodes as e
+except ImportError:  # Windows
+    from wii_ecodes import e
 
 # Colores de libadwaita en modo oscuro; el acento se lee del escritorio (ver accent())
 BG, CARD, KEY_BG, KEY_EDGE, FG, MUTED, BORDER = ("#222226", "#2e2e32", "#3a3a3f", "#18181b", "#ffffff",

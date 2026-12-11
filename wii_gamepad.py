@@ -12,7 +12,6 @@ recarga solo al guardarlo. Para editarlo con ventana: wii-gamepad-config
 import argparse
 import copy
 import ctypes
-import fcntl
 import json
 import math
 import os
@@ -23,8 +22,13 @@ import threading
 import time
 from pathlib import Path
 
-import evdev
-from evdev import UInput, AbsInfo, ecodes as e, ff
+try:
+    import fcntl
+    import evdev
+    from evdev import UInput, AbsInfo, ecodes as e, ff
+except ImportError:  # Windows: wii_windows.py pone el mando, el mouse y la lectura del Wiimote
+    fcntl = evdev = UInput = ff = None
+    from wii_ecodes import AbsInfo, e
 
 import wii_keyboard
 import wii_speaker
@@ -36,9 +40,12 @@ MOTIONPLUS = "Nintendo Wii Remote Motion Plus"
 CLASSIC = "Nintendo Wii Remote Classic Controller"  # el driver llama igual al Classic y al Classic Pro
 PAD_NAME = "Microsoft X-Box 360 pad"
 MOUSE_NAME = "Wii Gamepad Mouse"
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "wii-gamepad" / "config.json"
+WINDOWS = os.name == "nt"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or (WINDOWS and os.environ.get("APPDATA"))
+              or Path.home() / ".config") / "wii-gamepad" / "config.json"
 # Qué Wiimotes hay y qué mando virtual maneja cada uno; lo escribe el puente y lo lee la ventana.
-STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "wii-gamepad" / "state.json"
+STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or (os.environ.get("TEMP", "") if WINDOWS
+             else f"/run/user/{os.getuid()}")) / "wii-gamepad" / "state.json"
 MAX_PLAYERS = 4  # los LEDs del Wiimote
 # Asistente de la ventana: mientras exista LEARN (con el pid de la ventana), el puente no manda
 # los botones al juego y anota en LEARN_LOG cada botón apretado o stick movido.
@@ -358,7 +365,7 @@ def default_config():
 
 def load_config(path=CONFIG):
     try:
-        cfg = json.loads(path.read_text())
+        cfg = json.loads(path.read_text(encoding="utf-8"))
         if not cfg.get("profiles"):
             raise ValueError
     except FileNotFoundError:
@@ -402,7 +409,7 @@ def load_config(path=CONFIG):
 def save_config(cfg, path=CONFIG):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
 
 
@@ -572,10 +579,11 @@ def _iowr(nr, size, write_only=False):
     return ((1 if write_only else 3) << 30) | (size << 16) | (ord("U") << 8) | nr
 
 
-UI_BEGIN_FF_UPLOAD = _iowr(200, ctypes.sizeof(ff.UInputUpload))
-UI_END_FF_UPLOAD = _iowr(201, ctypes.sizeof(ff.UInputUpload), write_only=True)
-UI_BEGIN_FF_ERASE = _iowr(202, ctypes.sizeof(ff.UInputErase))
-UI_END_FF_ERASE = _iowr(203, ctypes.sizeof(ff.UInputErase), write_only=True)
+if ff is not None:
+    UI_BEGIN_FF_UPLOAD = _iowr(200, ctypes.sizeof(ff.UInputUpload))
+    UI_END_FF_UPLOAD = _iowr(201, ctypes.sizeof(ff.UInputUpload), write_only=True)
+    UI_BEGIN_FF_ERASE = _iowr(202, ctypes.sizeof(ff.UInputErase))
+    UI_END_FF_ERASE = _iowr(203, ctypes.sizeof(ff.UInputErase), write_only=True)
 
 
 class Rumble:
@@ -1215,6 +1223,14 @@ class Player:
         self.bridge.state_dirty = True
         self.devices.pop(d.fd, None)
         d.close()
+        self.forget_extra(name)
+        if gone:
+            self.stale.add(d.path)
+            if name in (NUNCHUK, CLASSIC):
+                self.unplugged[name] = time.monotonic()
+
+    def forget_extra(self, name):
+        """Suelta lo que tenía apretado un accesorio que se acaba de quitar."""
         self.pad.reset()
         if name == NUNCHUK:
             self.mouse_stick = [0.0, 0.0]
@@ -1230,10 +1246,6 @@ class Player:
                 self.down.difference_update(CLASSIC_MOUSE_ALIAS.values())
                 self.bridge.mouse.reset()
                 self.chords.reset()
-        if gone:
-            self.stale.add(d.path)
-            if name in (NUNCHUK, CLASSIC):
-                self.unplugged[name] = time.monotonic()
 
     def scan(self):
         present = set(evdev.list_devices())
@@ -1268,28 +1280,9 @@ class Player:
                 self.last_input = time.monotonic()
                 self.handle_button(ev.code, ev.value, classic=dev.name == CLASSIC)
             elif ev.type == e.EV_ABS and dev.name == CLASSIC and ev.code in CLASSIC_STICK_AXES:
-                stick, i = CLASSIC_STICK_AXES[ev.code]
-                value = self.classic_axes[ev.code].convert(ev.value)
-                if abs(value) > ACTIVITY:
-                    self.last_input = time.monotonic()
-                if self.bridge.learning:
-                    self.learn_stick("classic_" + stick + "stick", i, value)
-                elif self.mouse_mode:
-                    if stick == "l":  # el stick izquierdo mueve el puntero
-                        self.mouse_stick[i] = value
-                else:
-                    self.handle_stick(p["classic_" + stick + "stick"], i, value, "classic_" + stick)
+                self.handle_classic_axis(ev.code, ev.value)
             elif ev.type == e.EV_ABS and dev.name == NUNCHUK and ev.code in (e.ABS_HAT0X, e.ABS_HAT0Y):
-                i = ev.code == e.ABS_HAT0Y
-                value = self.nunchuk_axes[i].convert(ev.value)
-                if abs(value) > ACTIVITY:
-                    self.last_input = time.monotonic()
-                if self.bridge.learning:
-                    self.learn_stick("nunchuk_stick", i, value)
-                elif self.mouse_mode:
-                    self.mouse_stick[i] = value
-                else:
-                    self.handle_stick(p["nunchuk_stick"], i, value)
+                self.handle_nunchuk_axis(ev.code == e.ABS_HAT0Y, ev.value)
             elif ev.type == e.EV_ABS and dev.name == ACCEL:
                 if abs(ev.value - self.motion.setdefault(ev.code, ev.value)) > MOTION_THRESHOLD:
                     self.motion[ev.code] = ev.value
@@ -1312,6 +1305,32 @@ class Player:
                     self.handle_stick(p["gyro"], GYRO_AXES[ev.code][0], value)
             elif ev.type == e.EV_SYN:
                 self.pad.syn()
+
+    def handle_nunchuk_axis(self, i, raw):
+        """Un eje del stick del Nunchuk en crudo (-128..127, arriba positivo); i: 0 = X, 1 = Y."""
+        value = self.nunchuk_axes[i].convert(raw)
+        if abs(value) > ACTIVITY:
+            self.last_input = time.monotonic()
+        if self.bridge.learning:
+            self.learn_stick("nunchuk_stick", i, value)
+        elif self.mouse_mode:
+            self.mouse_stick[i] = value
+        else:
+            self.handle_stick(self.profile["nunchuk_stick"], i, value)
+
+    def handle_classic_axis(self, code, raw):
+        """Un eje de los sticks del Classic, en crudo (code es uno de CLASSIC_STICK_AXES)."""
+        stick, i = CLASSIC_STICK_AXES[code]
+        value = self.classic_axes[code].convert(raw)
+        if abs(value) > ACTIVITY:
+            self.last_input = time.monotonic()
+        if self.bridge.learning:
+            self.learn_stick("classic_" + stick + "stick", i, value)
+        elif self.mouse_mode:
+            if stick == "l":  # el stick izquierdo mueve el puntero
+                self.mouse_stick[i] = value
+        else:
+            self.handle_stick(self.profile["classic_" + stick + "stick"], i, value, "classic_" + stick)
 
     def handle_button(self, code, value, classic=False):
         src = (CLASSIC_OF if classic else SOURCE_OF).get(code)
@@ -1528,10 +1547,10 @@ class Player:
             if self.mouse_mode:
                 b.mouse.reset()
                 self.chords.reset()
-            if power_off(self.wiimote):
+            if self.power_off():
                 self.idle_off = True
             else:
-                print("No se pudo desconectar el Wiimote (¿falta bluetoothctl?)")
+                print("No se pudo desconectar el Wiimote" + self.POWER_OFF_HINT)
             self.last_input = now
         if self.battery and now - self.last_battery > BATTERY_CHECK:
             self.last_battery = now
@@ -1549,6 +1568,11 @@ class Player:
                 b.notify("battery", f"{self.label}: batería baja", f"Queda {level} %. Cambia las pilas pronto.",
                          urgency="critical" if min(low) == min(BATTERY_LOW) else "normal", player=self)
         return timeout
+
+    POWER_OFF_HINT = " (¿falta bluetoothctl?)"
+
+    def power_off(self):
+        return power_off(self.wiimote)
 
     def close(self, gone, wait=False):
         self.pad.reset()
@@ -1630,6 +1654,9 @@ class Bridge:
         except (OSError, ValueError, KeyError, TypeError):
             on = False
             LEARN.unlink(missing_ok=True)
+        self.set_learning(on)
+
+    def set_learning(self, on):
         if on != self.learning:
             self.learning = on
             for p in self.players.values():
