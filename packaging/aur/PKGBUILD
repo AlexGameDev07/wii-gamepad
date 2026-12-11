@@ -1,6 +1,6 @@
 # Maintainer: AlexDev07 <alekeymurcia at gmail dot com>
 pkgname=wii-gamepad
-pkgver=1.4
+pkgver=1.5
 pkgrel=1
 pkgdesc="Wii Remote + Nunchuk or Classic Controller as an Xbox 360 controller (rumble, gyro, per-game profiles, mouse mode)"
 arch=('any')
@@ -15,14 +15,14 @@ optdepends=('at-spi2-core: on-screen keyboard opens by itself in text fields'
             'libpulse: sounds (paplay)')
 install=wii-gamepad.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('3f881d41fd6a52f3c56c86f94f5bcb1ce58fceb5eb0f68c930443bc52e50bfb8')
+sha256sums=('eda9bfe97c3f13ddc92a535832d6e0e33e0e8fbc2dab28f509c97dc0b423c3ba')
 
 package() {
     cd "$pkgname-$pkgver"
     local data=/usr/share/$pkgname
 
     install -Dm644 -t "$pkgdir$data" wii_gamepad.py wii_gamepad_config.py wii_gamepad_adw.py wii_gamepad_gui.py \
-        wii_keyboard.py wii_speaker.py wii_news.py wii_mapper.py wii_pair.py wii-gamepad.svg
+        wii_keyboard.py wii_speaker.py wii_news.py wii_mapper.py wii_pair.py wii_update.py wii-gamepad.svg
     install -Dm644 -t "$pkgdir$data/sonidos" sonidos/*
     install -Dm644 -t "$pkgdir$data/bocina" bocina/*.s8
     install -Dm644 -t "$pkgdir$data/iconos" iconos/*

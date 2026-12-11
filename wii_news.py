@@ -7,10 +7,23 @@ Para una versión nueva: sube VERSION y agrega su entrada arriba en RELEASES. Pa
 agrega una entrada a NOTICES con un id que no se haya usado. target dice a dónde lleva «action»:
 "preferences:<página>" (general, alerts o experimental) o "mouse" (la página del modo mouse)."""
 
-VERSION = "1.4"
+VERSION = "1.5"
 
 # Cada página: (icono simbólico, título, texto)
 RELEASES = [
+    {"version": "1.5", "title": "Novedades de Wii Gamepad 1.5", "pages": [
+        ("wii-bluetooth-active-symbolic", "Emparejar sin ir a Bluetooth",
+         "Si usaste el Wiimote en una Wii, «Reemparejar» lo deja listo otra vez: enciende el Bluetooth "
+         "si hace falta, lo empareja con el botón SYNC y te pide un nombre."),
+        ("wii-input-gaming-symbolic", "Tu Wiimote, en vivo",
+         "En su página aparece dibujado tal como lo tienes: solo, con Nunchuk o con el Classic. "
+         "Cada botón se ilumina al apretarlo."),
+        ("wii-input-mouse-symbolic", "Teclado nuevo con atajos",
+         "El teclado del modo mouse tiene el estilo de la app. La tecla «atajos» (o Home) te recuerda "
+         "todos los botones y combinaciones."),
+        ("wii-software-update-available-symbolic", "Actualizaciones desde la app",
+         "Cuando salga una versión nueva te avisa la campana. Con «Actualizar» y tu contraseña se instala sola."),
+    ]},
     {"version": "1.4", "title": "Novedades de Wii Gamepad 1.4", "pages": [
         ("wii-input-gaming-symbolic", "Classic Controller y Classic Pro",
          "Enchúfalo al Wiimote y funciona solo: los dos sticks, todos sus botones y también el modo mouse."),

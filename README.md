@@ -52,6 +52,10 @@ cd wii-gamepad
 | `--service` | Además arranca el puente solo al encender el Wiimote y lo cierra al apagarlo |
 | `--uninstall` | Lo quita todo (deja instalados los paquetes del sistema) |
 
+**Actualizar:** cuando sale una versión nueva, la ventana lo avisa en la campana. Pulsa
+**Actualizar**, escribe tu contraseña y se instala sola, conservando tus perfiles (se puede
+desactivar en Preferencias). Si lo instalaste desde AUR, actualiza con tu gestor de paquetes.
+
 El instalador detecta la distro, instala los paquetes, activa el Bluetooth y carga los
 módulos del kernel. Si la distro no tiene el paquete `python3-evdev`, lo compila con pip
 en un entorno aislado.
@@ -80,11 +84,12 @@ Funciona en X11 y Wayland.
 4. Márcalo como **de confianza** (`trust`): así, después basta con presionar 1+2 para
    que se conecte solo.
 
-También puedes hacerlo desde la ventana (menú ☰ → **Emparejar un Wiimote…**) o con
-`python3 wii_pair.py`.
+También puedes hacerlo desde la ventana: en la barra lateral, **Emparejar un Wiimote**
+(o menú ☰ → **Emparejar un Wiimote…**), o con `python3 wii_pair.py`. Si el Bluetooth está
+apagado, la ventana ofrece encenderlo; al terminar te pide un nombre para el Wiimote.
 
 **¿Lo usaste en una Wii y ya no conecta con 1+2?** Al sincronizarlo con la consola, la
-clave guardada en la PC deja de servir. En la página del Wiimote, pulsa **Reemparejar** y
+clave guardada en la PC deja de servir. En la página del Wiimote, pulsa **Reemparejar** (sale arriba cuando está desconectado) y
 aprieta el botón rojo SYNC: olvida el emparejado viejo y hace uno nuevo, conservando su
 nombre y su perfil (por consola: `python3 wii_pair.py XX:XX:...`).
 
@@ -99,7 +104,8 @@ nombre y su perfil (por consola: `python3 wii_pair.py XX:XX:...`).
 
 A la izquierda están los Wiimotes conectados (con su número de jugador y su batería) y los
 perfiles. En la página de cada Wiimote eliges su perfil, le pones nombre, pruebas la
-vibración y ves su mando virtual en vivo. En la de cada perfil eliges qué botón de Xbox
+vibración y lo ves dibujado en vivo (solo, con Nunchuk o con el Classic): cada botón se
+ilumina al apretarlo. En la de cada perfil eliges qué botón de Xbox
 corresponde a cada botón, como en Steam: el mando aparece dibujado con una etiqueta en cada
 botón; haz clic en la etiqueta o en el botón del dibujo para cambiarlo. Arriba cambias entre
 el dibujo del Wiimote + Nunchuk y el del Classic Controller.
@@ -240,7 +246,10 @@ En modo mouse, al entrar a un campo de texto aparece un teclado abajo de la pant
 | C | Cerrar el teclado |
 | Z | Mayúscula para la siguiente letra |
 | 1 / 2 | Espacio / Enter |
+| Home | Ver los atajos (también la tecla «atajos») |
 
+La pantalla de **atajos** recuerda qué hace cada botón en modo mouse y todas las
+combinaciones, con los nombres del mando que usas; cualquier botón vuelve a las teclas.
 La tecla «?123» cambia a los símbolos; «´» y «¨» son acentos (luego elige la vocal). Escribe
 bien con tu distribución de teclado (latam, es, us…) porque la lee del escritorio.
 

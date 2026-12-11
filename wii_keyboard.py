@@ -23,7 +23,11 @@ try:
 except ImportError:  # Windows
     from wii_ecodes import e
 
-BG, KEY_BG, FG, MUTED, ACCENT, ON = "#1e1f26", "#3a3d4a", "#e8e8ee", "#6c6f80", "#3fa7ff", "#2e6da4"
+# Colores de libadwaita en modo oscuro; el acento se lee del escritorio (ver accent())
+BG, CARD, KEY_BG, KEY_EDGE, FG, MUTED, BORDER = ("#222226", "#2e2e32", "#3a3a3f", "#18181b", "#ffffff",
+                                                 "#9a9a9f", "#3d3d42")
+ACCENTS = {"blue": "#3584e4", "teal": "#2190a4", "green": "#3a944a", "yellow": "#c88800", "orange": "#ed5b00",
+           "red": "#e62d42", "pink": "#d56199", "purple": "#9141ac", "slate": "#6f8396"}
 
 # Teclas: un carácter escribe ese carácter; si no, (etiqueta, acción, ancho).
 # Todas las filas miden lo mismo (11.5) para que subir y bajar caiga en la tecla de encima.
@@ -32,21 +36,25 @@ PAGES = [
      [*"qwertyuiop", ("´", "dead:dead_acute", 1.5)],
      [*"asdfghjklñ", ("↵", "enter", 1.5)],
      [("Mayús", "shift", 1.5), *"zxcvbnm,.-"],
-     [("?123", "page", 1.5), "@", ("espacio", "space", 5), ("←", "left"), ("→", "right"), ("cerrar", "hide", 2)]],
+     [("?123", "page", 1.5), "@", ("espacio", "space", 4), ("←", "left"), ("→", "right"), ("atajos", "help", 1.5),
+      ("cerrar", "hide", 1.5)]],
     [[*'!"#$%&/()=', ("borrar", "backspace", 1.5)],
      [*"?¿¡'+*[]{}", ("¨", "dead:dead_diaeresis", 1.5)],
      [*"@_:;<>|\\~^", ("↵", "enter", 1.5)],
      [("´", "dead:dead_acute", 1.5), *"°¬`€£§«»©·"],
-     [("abc", "page", 1.5), "@", ("espacio", "space", 5), ("←", "left"), ("→", "right"), ("cerrar", "hide", 2)]],
+     [("abc", "page", 1.5), "@", ("espacio", "space", 4), ("←", "left"), ("→", "right"), ("atajos", "help", 1.5),
+      ("cerrar", "hide", 1.5)]],
 ]
 SPECIAL_KEYS = {"backspace": e.KEY_BACKSPACE, "enter": e.KEY_ENTER, "space": e.KEY_SPACE,
                 "left": e.KEY_LEFT, "right": e.KEY_RIGHT}
 DIRS = {"Up": (0, -1), "Down": (0, 1), "Left": (-1, 0), "Right": (1, 0)}
 # Con el teclado visible: botón del Wiimote -> acción (None = la tecla seleccionada)
-BUTTONS = {"A": None, "B": "backspace", "C": "hide", "Z": "shift", "1": "space", "2": "enter"}
-HINT = "A escribir · B borrar · C cerrar · Z mayúsculas · 1 espacio · 2 Enter · cruceta o stick: elegir"
-# Con el Classic, sus botones equivalentes (b = A, a = B, ZL = C, ZR = Z, L = 1, R = 2).
-HINT_CLASSIC = "b escribir · a borrar · ZL cerrar · ZR mayúsculas · L espacio · R Enter · cruceta o stick: elegir"
+BUTTONS = {"A": None, "B": "backspace", "C": "hide", "Z": "shift", "1": "space", "2": "enter", "Home": "help"}
+# La ayuda de abajo: (botón, qué hace). Con el Classic, sus equivalentes (b = A, a = B, ZL = C…).
+HINT = [("A", "escribir"), ("B", "borrar"), ("C", "cerrar"), ("Z", "mayúsculas"), ("1", "espacio"),
+        ("2", "Enter"), ("Home", "atajos")]
+HINT_CLASSIC = [("b", "escribir"), ("a", "borrar"), ("ZL", "cerrar"), ("ZR", "mayúsculas"), ("L", "espacio"),
+                ("R", "Enter"), ("Home", "atajos")]
 
 
 def page_rows(page):
@@ -176,8 +184,11 @@ class Keyboard:
     REPEAT = (0.4, 0.09)  # s hasta que una dirección o B mantenidos se repiten, y entre repeticiones
     STICK = 0.6  # inclinación del stick que cuenta como una dirección
 
-    def __init__(self, tap):
+    def __init__(self, tap, shortcuts=None):
         self.tap = tap  # tap([(tecla, modificadores), ...]) escribe con el teclado virtual
+        # shortcuts() -> [(título, [(botones, qué hace), ...]), ...] para la pantalla de atajos
+        self.shortcuts = shortcuts or (lambda: [])
+        self.help = False
         self.layout = None  # se lee al mostrarlo la primera vez
         self.visible = self.auto = self.shift = False
         self.classic = False  # la ayuda de abajo nombra los botones del Classic
@@ -239,7 +250,7 @@ class Keyboard:
             except OSError:
                 return
         state = {"show": self.visible, "page": self.page, "row": self.row, "col": self.col, "shift": self.shift,
-                 "classic": self.classic}
+                 "classic": self.classic, "help": self.shortcuts() if self.help else None}
         try:
             self.window.stdin.write(json.dumps(state).encode() + b"\n")
             self.window.stdin.flush()
@@ -256,7 +267,7 @@ class Keyboard:
 
     def hide(self):
         if self.visible:
-            self.visible = self.auto = self.shift = False
+            self.visible = self.auto = self.shift = self.help = False
             self.held.clear()
             self.stick_dir = None
             self._send()
@@ -273,7 +284,10 @@ class Keyboard:
         self._send()
 
     def activate(self, action):
-        if action == "hide":
+        if action == "help":
+            self.help = not self.help
+            self._send()
+        elif action == "hide":
             self.hide()
         elif action == "shift":
             self.shift = not self.shift
@@ -290,6 +304,13 @@ class Keyboard:
 
     def button(self, src, on, now):
         """Botón del Wiimote con el teclado visible; False si no es del teclado."""
+        if self.help:  # en los atajos, cualquier botón del teclado vuelve a las teclas
+            if src in DIRS or src in BUTTONS:
+                if on:
+                    self.help = False
+                    self._send()
+                return True
+            return False
         if src in DIRS:
             if on:
                 self.move(*DIRS[src])
@@ -342,19 +363,138 @@ def primary_monitor():
     return (int(m[3]), int(m[4]), int(m[1]), int(m[2])) if m else None
 
 
+def accent():
+    """El color de acento del escritorio (GNOME 47+), o el azul de libadwaita."""
+    try:
+        out = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "accent-color"],
+                             capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    return ACCENTS.get(out.strip().strip("'"), ACCENTS["blue"])
+
+
+def shade(color, k):
+    """El color #rrggbb más claro (k > 0) o más oscuro (k < 0)."""
+    rgb = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+    rgb = [round(c + (255 - c) * k) if k > 0 else round(c * (1 + k)) for c in rgb]
+    return "#%02x%02x%02x" % tuple(rgb)
+
+
+def round_rect(canvas, x0, y0, x1, y1, r, **kw):
+    """Rectángulo con esquinas redondeadas (Tk no lo trae): un polígono suavizado."""
+    r = min(r, (x1 - x0) / 2, (y1 - y0) / 2)
+    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
+           x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+    return canvas.create_polygon(pts, smooth=True, splinesteps=12, **kw)
+
+
 def run_window():
     import tkinter as tk
+    import tkinter.font as tkfont
 
-    unit, gap, pad = 54, 6, 10
+    unit, gap, pad, radius = 52, 6, 14, 10
     root = tk.Tk(className="wii-gamepad-keyboard")
     root.overrideredirect(True)  # sin bordes y sin recibir el foco: las teclas van al campo de texto
     root.attributes("-topmost", True)
     root.withdraw()
-    canvas = tk.Canvas(root, bg=BG, highlightthickness=1, highlightbackground=ACCENT)
+    canvas = tk.Canvas(root, bg=BG, highlightthickness=1, highlightbackground=BORDER)
     canvas.pack(fill="both", expand=True)
+    families = set(tkfont.families())
+    family = next((f for f in ("Adwaita Sans", "Cantarell", "Inter") if f in families), "Sans")
+    font = lambda size, bold=False: (family, size, "bold" if bold else "normal")  # noqa: E731
+    acc = accent()
     layout = Layout()
     monitor = primary_monitor()
     buf = b""
+
+    fonts = {}
+
+    def measure(text, size, bold=False):
+        key = (size, bold)
+        if key not in fonts:
+            fonts[key] = tkfont.Font(family=family, size=size, weight="bold" if bold else "normal")
+        return fonts[key].measure(text)
+
+    def keycap_width(text, size=9):
+        return max(measure(text, size, True) + 12, 22)
+
+    def keycap(x, y, text, size=9):
+        """Un botón del Wiimote dibujado como tecla pequeña; devuelve dónde termina."""
+        w, h = keycap_width(text, size), size * 2 + 6
+        round_rect(canvas, x, y - h / 2, x + w, y + h / 2, 6, fill=KEY_BG, outline="")
+        canvas.create_text(x + w / 2, y, text=text, font=font(size, True), fill=FG)
+        return x + w
+
+    def hint_line(items, y, width):
+        """La ayuda de abajo: teclitas con lo que hace cada botón, centradas."""
+        total = sum(keycap_width(b) + 5 + measure(w, 9) for b, w in items) + 14 * (len(items) - 1)
+        x = (width - total) / 2
+        for btn, what in items:
+            x = keycap(x, y, btn) + 5
+            canvas.create_text(x, y, text=what, font=font(9), fill=MUTED, anchor="w")
+            x += measure(what, 9) + 14
+
+    def draw_keys(state, width):
+        rows = page_rows(state["page"])
+        y = pad + 30
+        for r, row in enumerate(rows):
+            x = pad
+            for c, (label, action, w) in enumerate(row):
+                kw = w * (unit + gap) - gap
+                selected = (r, c) == (state["row"], state["col"])
+                on = action == "shift" and state["shift"]
+                usable = layout.action_strokes(action, state["shift"]) is not None
+                special = len(action) != 1
+                fill = acc if selected else (shade(acc, -0.45) if on else (CARD if special else KEY_BG))
+                if not selected:  # canto de la tecla: le da relieve
+                    round_rect(canvas, x, y + 2, x + kw, y + unit + 2, radius, fill=KEY_EDGE, outline="")
+                round_rect(canvas, x, y - (1 if selected else 0), x + kw, y + unit - (1 if selected else 0),
+                           radius, fill=fill, outline=shade(acc, 0.25) if selected or on else "", width=2)
+                if len(action) == 1 and state["shift"]:
+                    label = label.upper()
+                canvas.create_text(x + kw / 2, y + unit / 2 - (1 if selected else 0), text=label,
+                                   font=font(15 if len(label) == 1 else 10, len(label) > 1),
+                                   fill=FG if selected or usable else MUTED)
+                x += kw + gap
+            y += unit + gap
+        return y
+
+    def draw_help(sections, width):
+        """Los atajos en columnas: cada fila, sus botones como teclitas y lo que hacen."""
+        y0 = pad + 30
+        cols = [sec for sec in sections if sec[1]]
+        if not cols:
+            canvas.create_text(width / 2, y0 + 40, text="No hay atajos configurados", font=font(11), fill=MUTED)
+            return y0 + 80
+        # la de combinaciones lleva más texto: más ancha
+        weights = [1.6 if len(rows) and max(len(b) for b, _ in rows) > 1 else 1.0 for _, rows in cols]
+        free = width - 2 * pad - (len(cols) - 1) * 14
+        bottom, x = y0, pad
+        for (title, rows), weight in zip(cols, weights):
+            col_w = free * weight / sum(weights)
+            canvas.create_text(x + 14, y0 + 18, text=title, font=font(10, True), fill=acc, anchor="w")
+            y = y0 + 44
+            for buttons, what in rows:
+                bx = x + 14
+                for j, b in enumerate(buttons):
+                    if j:
+                        canvas.create_text(bx + 4, y, text="+", font=font(9, True), fill=MUTED, anchor="w")
+                        bx += 4 + measure("+", 9, True) + 4
+                    bx = keycap(bx, y, b, 8)
+                t = canvas.create_text(bx + 8, y, text=what, font=font(9), fill=FG, anchor="w",
+                                       width=max(40, x + col_w - bx - 20))
+                _, ty0, _, ty1 = canvas.bbox(t)
+                extra = max(0, (ty1 - ty0) - 18)  # si el texto ocupa dos líneas, la fila crece
+                canvas.move(t, 0, extra / 2)
+                for item in canvas.find_overlapping(x, y - 12, bx, y + 12):
+                    if item != t:
+                        canvas.move(item, 0, extra / 2)
+                y += 26 + extra
+            card = round_rect(canvas, x, y0, x + col_w, y + 4, radius, fill=CARD, outline="")
+            canvas.tag_lower(card)
+            bottom = max(bottom, y + 4)
+            x += col_w + 14
+        return bottom + gap
 
     def draw(state):
         if not state["show"]:
@@ -363,24 +503,18 @@ def run_window():
         canvas.delete("all")
         rows = page_rows(state["page"])
         width = int(max(sum(w for *_, w in row) for row in rows) * (unit + gap) - gap + 2 * pad)
-        y = pad
-        for r, row in enumerate(rows):
-            x = pad
-            for c, (label, action, w) in enumerate(row):
-                kw = w * (unit + gap) - gap
-                selected = (r, c) == (state["row"], state["col"])
-                on = action == "shift" and state["shift"]
-                usable = layout.action_strokes(action, state["shift"]) is not None
-                canvas.create_rectangle(x, y, x + kw, y + unit, outline="", width=0,
-                                        fill=ACCENT if selected else ON if on else KEY_BG)
-                if len(action) == 1 and state["shift"]:
-                    label = label.upper()
-                canvas.create_text(x + kw / 2, y + unit / 2, text=label, font=("Sans", 15 if len(label) == 1 else 11),
-                                   fill="#0b1220" if selected else FG if usable else MUTED)
-                x += kw + gap
-            y += unit + gap
-        canvas.create_text(width / 2, y + 8, text=HINT_CLASSIC if state.get("classic") else HINT, fill=MUTED, font=("Sans", 9))
-        height = y + 22
+        help_ = state.get("help")
+        canvas.create_text(pad + 2, pad + 10, text="Atajos del Wiimote" if help_ is not None else "Teclado",
+                           font=font(11, True), fill=FG, anchor="w")
+        canvas.create_text(width - pad - 2, pad + 10, anchor="e", font=font(9), fill=MUTED,
+                           text="cualquier botón: volver al teclado" if help_ is not None else
+                           ("mayúsculas" if state["shift"] else layout.name))
+        y = draw_help(help_, width) if help_ is not None else draw_keys(state, width)
+        if help_ is None:
+            hint_line(HINT_CLASSIC if state.get("classic") else HINT, y + 12, width)
+            height = int(y + 30)
+        else:
+            height = int(y + 8)
         mx, my, mw, mh = monitor or (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
         root.geometry(f"{width}x{height}+{mx + (mw - width) // 2}+{my + mh - height - 60}")
         root.deiconify()
