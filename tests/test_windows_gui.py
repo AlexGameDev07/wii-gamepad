@@ -164,13 +164,37 @@ class Ventana(unittest.TestCase):
         self.app.mouseCombo = "1+2"
         self.app.mouseMove = "dpad"
         self.app.mouseSpeed = 1.75
-        self.app.setMouseButton("A", "right")
+        self.app.setMouseSpot("A", "right")
         cfg = self.guardado()
         self.assertEqual(cfg["mouse_combo"], "1+2")
         self.assertEqual(cfg["mouse"]["move"], "dpad")
         self.assertEqual(cfg["mouse"]["speed"], 1.75)
         self.assertEqual(cfg["mouse"]["buttons"]["A"], "right")
         self.assertNotIn("gyro", [o["id"] for o in self.app.mouseMoveOptions])  # sin Motion Plus en Windows
+
+    def test_modo_mouse_dibujado_y_combinaciones(self):
+        self.app.mousePad = "classic"
+        self.app.setMouseSpot("cB", "left")  # b del Classic es la A del Wiimote
+        self.assertEqual(self.guardado()["mouse"]["buttons"]["A"], "left")
+        spots = {sp["src"]: sp for sp in self.app.mouseMap["spots"]}
+        self.assertFalse(spots["cX"]["chip"])  # x no se usa en el modo mouse
+        self.app.mousePad = "wiimote"
+        self.assertEqual(self.app.mouseMap["key"], "mouse-wiimote")
+        self.app.setMouseSpot("nunchuk_stick", "gyro")  # no existe en este mando ni en Windows
+        n = len(self.guardado()["mouse"]["combos"])
+        self.assertIn("botones", self.app.addCombo(["A"], "copy"))
+        self.assertEqual(self.app.addCombo(["A", "Down"], "copy"), "")
+        self.assertEqual(len(self.guardado()["mouse"]["combos"]), n + 1)
+        self.app.removeCombo(n)
+        self.assertEqual(len(self.guardado()["mouse"]["combos"]), n)
+        self.app.restoreMouse()
+        self.assertEqual(self.guardado()["mouse"]["buttons"], wg.MOUSE_DEFAULTS["buttons"])
+
+    def test_nombre_y_perfil_de_un_wiimote(self):
+        self.app.setDevice("D8:6B:F7:EC:72:19", "  Wiimote rojo ", "Roblox")
+        self.assertEqual(self.guardado()["devices"]["D8:6B:F7:EC:72:19"], {"name": "Wiimote rojo", "profile": "Roblox"})
+        self.app.setDevice("D8:6B:F7:EC:72:19", "", "")
+        self.assertNotIn("D8:6B:F7:EC:72:19", self.guardado()["devices"])
 
     def test_vibracion(self):
         self.app.rumble = False

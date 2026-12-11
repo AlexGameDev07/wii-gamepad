@@ -16,6 +16,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo  # noqa: E402
 
 import wii_gamepad as wg  # noqa: E402
+import wii_layouts as wl  # noqa: E402
 from wii_layouts import (ACTION_SECTIONS, CLASSIC_LAYOUT, DPAD, FACE, FAMILIES, LAYOUTS, LEARN_STEPS,  # noqa: E402,F401
                          POINTER, SHORT, STICK_STEPS, TARGET_SECTIONS, WIIMOTE_ALONE_DX, WIIMOTE_LAYOUT, Layout,
                          MouseSpot, Spot, action_short, assign_learned, chip_text, circle, current_sources,
@@ -272,17 +273,9 @@ class MousePicker(Gtk.Box):
 
 def mouse_layout(pad, m):
     """El dibujo del mando para el modo mouse: el Wiimote solo, con Nunchuk o el Classic."""
-    if pad == "classic":
-        return Layout("mouse-classic", "Classic", CLASSIC_LAYOUT.size,
-                      [MouseSpot(s, pad, m) for s in CLASSIC_LAYOUT.spots], draw_classic)
-    if pad == "nunchuk":
-        return Layout("mouse-nunchuk", "Wiimote + Nunchuk", WIIMOTE_LAYOUT.size,
-                      [MouseSpot(s, pad, m) for s in WIIMOTE_LAYOUT.spots], draw_wiimote)
-    # Sin Nunchuk las etiquetas se reparten a los dos lados del Wiimote.
-    left = {"Left", "-", "1", "B"}
-    spots = [MouseSpot(s, pad, m, -WIIMOTE_ALONE_DX, "l" if s.src in left else "r")
-             for s in WIIMOTE_LAYOUT.spots if s.src in wg.WIIMOTE_SOURCES]
-    return Layout("mouse-wiimote", "Wiimote solo", (104, WIIMOTE_LAYOUT.size[1]), spots, draw_wiimote_alone)
+    layout = wl.mouse_layout(pad, m)
+    layout.draw = {"classic": draw_classic, "nunchuk": draw_wiimote}.get(pad, draw_wiimote_alone)
+    return layout
 
 
 class MouseEditor(Gtk.Box):

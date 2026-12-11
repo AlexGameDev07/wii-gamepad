@@ -205,6 +205,25 @@ class MouseSpot(Spot):
         return None
 
 
+MOUSE_PAD_TITLES = {"wiimote": "Wiimote solo", "nunchuk": "Wiimote + Nunchuk", "classic": "Classic"}
+
+
+def mouse_layout(pad, m):
+    """El mando del modo mouse sin dibujar: el Wiimote solo, con Nunchuk o el Classic. El de
+    «wiimote» es el Wiimote corrido a la izquierda (sin el Nunchuk): se dibuja corrido igual."""
+    if pad == "classic":
+        return Layout("mouse-classic", MOUSE_PAD_TITLES[pad], CLASSIC_LAYOUT.size,
+                      [MouseSpot(s, pad, m) for s in CLASSIC_LAYOUT.spots])
+    if pad == "nunchuk":
+        return Layout("mouse-nunchuk", MOUSE_PAD_TITLES[pad], WIIMOTE_LAYOUT.size,
+                      [MouseSpot(s, pad, m) for s in WIIMOTE_LAYOUT.spots])
+    # Sin Nunchuk las etiquetas se reparten a los dos lados del Wiimote.
+    left = {"Left", "-", "1", "B"}
+    spots = [MouseSpot(s, pad, m, -WIIMOTE_ALONE_DX, "l" if s.src in left else "r")
+             for s in WIIMOTE_LAYOUT.spots if s.src in wg.WIIMOTE_SOURCES]
+    return Layout("mouse-wiimote", MOUSE_PAD_TITLES[pad], (104, WIIMOTE_LAYOUT.size[1]), spots)
+
+
 # --- asistente ------------------------------------------------------------------
 LEARN_STEPS = [
     ("A", "A", {"A": 1}), ("B", "B", {"B": 1}), ("X", "X", {"X": 1}), ("Y", "Y", {"Y": 1}),

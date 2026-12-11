@@ -67,7 +67,8 @@ class Motor:
         self.bridge = ww.BridgeWindows(pad, ww.MouseWindows(), self.config,
                                        rutas=lambda: wp.rutas_hid(hid, setupapi),
                                        abrir=lambda ruta: wp.abrir_wiimote(hid, kernel32, ruta),
-                                       esperar=ww.esperar_windows(kernel32), desconectar=ww.desconectar_ruta)
+                                       esperar=ww.esperar_windows(kernel32), desconectar=ww.desconectar_ruta,
+                                       identificar=wp.mac_de_ruta)
         self.bridge.al_notificar = lambda *aviso: self.al_notificar and self.al_notificar(*aviso)
         try:
             api = wp.cargar_api()
@@ -119,7 +120,8 @@ class Motor:
             players = sorted(list(self.bridge.players.values()), key=lambda p: p.number)
         except RuntimeError:  # el diccionario cambió mientras se copiaba: la próxima vez
             return None
-        return [{"number": p.number, "name": p.label, "profile": p.profile_name,
+        return [{"id": p.id, "number": p.number, "name": p.label, "profile": p.profile_name,
+                 "customProfile": bool(self.bridge.devices.get(p.id, {}).get("profile")),
                  "battery": -1 if p.battery_level is None else int(p.battery_level),
                  "nunchuk": wg.NUNCHUK in p.extras, "classic": wg.CLASSIC in p.extras,
                  "mouse": bool(p.mouse_mode)} for p in players]
@@ -153,10 +155,14 @@ class MotorDemo(Motor):
 
     def jugadores(self):
         cfg = wg.load_config(self.config)
-        return [{"number": 1, "name": "Jugador 1", "profile": cfg["active"], "battery": 78,
-                 "nunchuk": True, "classic": False, "mouse": False},
-                {"number": 2, "name": "Jugador 2", "profile": cfg["active"], "battery": 15,
-                 "nunchuk": False, "classic": True, "mouse": True}]
+
+        def jugador(ident, number, **extra):
+            d = cfg["devices"].get(ident, {})
+            perfil = d.get("profile") if d.get("profile") in cfg["profiles"] else cfg["active"]
+            return {"id": ident, "number": number, "name": d.get("name") or f"Jugador {number}",
+                    "profile": perfil, "customProfile": "profile" in d, **extra}
+        return [jugador("D8:6B:F7:EC:72:19", 1, battery=78, nunchuk=True, classic=False, mouse=False),
+                jugador("2C:10:C1:DD:3E:94", 2, battery=15, nunchuk=False, classic=True, mouse=True)]
 
     def detener(self):
         pass
@@ -216,6 +222,7 @@ class App(QObject):
         self.cfg = wg.load_config(config)
         self._edit = self.cfg["active"]
         self._pad = "wiimote"  # el mando que muestra el editor visual
+        self._mouse_pad = "nunchuk"  # y el del modo mouse
         self._antes_asistente = None  # copia del perfil al abrir el asistente, para «Deshacer todo»
         self._players, self._pairing, self._log = [], False, ""
         self._cola, self._cerrojo = [], threading.Lock()
@@ -331,6 +338,24 @@ class App(QObject):
 
     def _perfil(self):
         return self.cfg["profiles"][self._get_edit()]
+
+    # --- cada Wiimote: su nombre y su perfil (cfg["devices"][MAC], como en Linux)
+    @Slot(str, str, str)
+    def setDevice(self, ident, name, profile):
+        """profile "" = el perfil por defecto."""
+        d = self.cfg["devices"].setdefault(ident, {})
+        name = name.strip()
+        if name:
+            d["name"] = name
+        else:
+            d.pop("name", None)
+        if profile in self.cfg["profiles"]:
+            d["profile"] = profile
+        else:
+            d.pop("profile", None)
+        if not d:
+            del self.cfg["devices"][ident]
+        self._guardar()
 
     # --- editor visual (los mismos mandos que en Linux: wii_layouts.py)
     def _get_pad(self):
@@ -549,18 +574,102 @@ class App(QObject):
 
     mouseSpeed = Property(float, _get_speed, _set_speed, notify=configChanged)
 
-    @Property("QVariantList", notify=configChanged)
-    def mouseRows(self):
-        botones = self.cfg["mouse"]["buttons"]
-        return [{"source": s, "label": wg.source_label(s), "action": botones.get(s, "none")}
-                for s in wg.WIIMOTE_SOURCES + wg.NUNCHUK_SOURCES]
+    # El editor del modo mouse: el mando dibujado como en Linux (wii_layouts.mouse_layout)
+    def _get_mouse_pad(self):
+        return self._mouse_pad
+
+    def _set_mouse_pad(self, pad):
+        if pad in wl.MOUSE_PAD_TITLES and pad != self._mouse_pad:
+            self._mouse_pad = pad
+            self.configChanged.emit()
+
+    mousePad = Property(str, _get_mouse_pad, _set_mouse_pad, notify=configChanged)
+
+    @Property("QVariantList", constant=True)
+    def mousePads(self):
+        return [{"id": k, "label": v} for k, v in wl.MOUSE_PAD_TITLES.items()]
+
+    @Property("QVariantMap", notify=configChanged)
+    def mouseMap(self):
+        layout = wl.mouse_layout(self._mouse_pad, self.cfg["mouse"])
+        return {"key": layout.key, "w": layout.size[0], "h": layout.size[1],
+                "spots": [spot_qml(s, s.get(self.cfg["mouse"])) for s in layout.spots]}
+
+    @Property("QVariantList", constant=True)
+    def mouseActionSections(self):
+        secciones, listadas = [], set()
+        for titulo, acciones in wl.ACTION_SECTIONS:
+            listadas.update(acciones)
+            secciones.append((titulo, acciones))
+        resto = [a for a in wg.MOUSE_ACTIONS if a not in listadas and a != "none"]
+        if resto:
+            secciones.append(("Otras", resto))
+        return [{"title": t, "items": [{"id": a, "label": wl.action_short(a), "tip": wg.MOUSE_ACTIONS[a][1]}
+                                       for a in acciones if a in wg.MOUSE_ACTIONS]} for t, acciones in secciones]
 
     @Slot(str, str)
-    def setMouseButton(self, source, action):
-        botones = self.cfg["mouse"]["buttons"]
-        if action in wg.MOUSE_ACTIONS and botones.get(source) != action:
-            botones[source] = action
+    def setMouseSpot(self, src, value):
+        m = self.cfg["mouse"]
+        spot = next((s for s in wl.mouse_layout(self._mouse_pad, m).spots if s.src == src), None)
+        if spot is None or value not in spot.options() or spot.value(m) == value:
+            return
+        if spot.kind == "stick" and value == "gyro":
+            return  # sin Motion Plus en Windows
+        spot.set(m, value)
+        self._guardar()
+
+    @Property("QVariantList", notify=configChanged)
+    def mouseToggleOptions(self):
+        return [{"id": k, "label": wg.mouse_toggle_label(k, self._mouse_pad)} for k in wg.MOUSE_COMBOS]
+
+    # Combinaciones del modo mouse (de 2 a 4 botones)
+    @Property("QVariantList", notify=configChanged)
+    def mouseCombos(self):
+        pad = self._mouse_pad
+        filas = []
+        for i, item in enumerate(self.cfg["mouse"]["combos"]):
+            accion = wg.MOUSE_ACTIONS.get(item.get("action"), ((), item.get("action", "")))[1]
+            usable = all(wg.mouse_pad_has(b, pad) for b in item.get("buttons", []))
+            filas.append({"index": i, "buttons": wg.combo_label(item.get("buttons", []), pad),
+                          "action": accion if usable else f"{accion} · necesita el Nunchuk", "usable": usable})
+        return filas
+
+    @Property("QVariantList", notify=configChanged)
+    def comboSources(self):
+        pad = self._mouse_pad
+        return [{"id": s, "label": wg.mouse_button_label(s, pad)}
+                for s in wg.NUNCHUK_SOURCES + wg.WIIMOTE_SOURCES if wg.mouse_pad_has(s, pad)]
+
+    @Property("QVariantList", constant=True)
+    def comboActions(self):
+        return [{"id": k, "label": label} for k, (_, label) in wg.MOUSE_ACTIONS.items() if k != "none"]
+
+    @Slot("QVariantList", str, result=str)
+    def addCombo(self, buttons, action):
+        """Devuelve el problema o "" si se añadió."""
+        buttons = [b for b in buttons if b in wg.SOURCES]
+        if action not in wg.MOUSE_ACTIONS or action == "none":
+            return "Elige qué hace"
+        if problema := wg.combo_problem(self.cfg, buttons):
+            return problema
+        self.cfg["mouse"]["combos"].append({"buttons": buttons, "action": action})
+        self._guardar()
+        return ""
+
+    @Slot(int)
+    def removeCombo(self, index):
+        combos = self.cfg["mouse"]["combos"]
+        if 0 <= index < len(combos):
+            del combos[index]
             self._guardar()
+
+    @Slot()
+    def restoreMouse(self):
+        self.cfg["mouse_combo"] = wg.GLOBAL_OPTIONS["mouse_combo"]
+        self.cfg["mouse"].clear()
+        self.cfg["mouse"].update(copy.deepcopy(wg.MOUSE_DEFAULTS))
+        self._guardar()
+        self.toast.emit("Modo mouse restaurado")
 
     # --- ajustes
     def _get_rumble(self):
@@ -675,14 +784,17 @@ class App(QObject):
 # --- inicio con Windows ------------------------------------------------------------------
 
 def spot_qml(spot, value):
-    """Un botón del editor visual para QML: dónde está, su forma y qué hace (value)."""
+    """Un botón del editor visual para QML: dónde está, su forma y qué hace (value). En el modo
+    mouse (MouseSpot), current es la acción guardada aunque ahora la cruceta mueva el puntero."""
     circulo = spot.shape[0] == "circle"
+    mouse = isinstance(spot, wl.MouseSpot)
     return {"src": spot.src, "x": spot.x, "y": spot.y, "circle": circulo,
             "r": spot.shape[1] if circulo else 0, "w": 0 if circulo else spot.shape[1],
             "h": 0 if circulo else spot.shape[2], "rad": 0 if circulo else spot.shape[3],
             "side": spot.side, "label": spot.label, "title": spot.title(), "kind": spot.kind,
             "back": spot.back, "value": value, "text": spot.text(value), "face": spot.face(value) or "",
-            "tip": f"{spot.title()}: {spot.describe(value)}"}
+            "tip": f"{spot.title()}: {spot.describe(value)}", "chip": spot.chip, "mouse": mouse,
+            "current": spot.value(spot.m) if mouse else value, "pointer": mouse and spot.moves_pointer()}
 
 
 def orden_de_inicio():

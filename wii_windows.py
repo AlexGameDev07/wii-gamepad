@@ -473,9 +473,11 @@ class RumbleWindows(wg.Rumble):
 class PlayerWindows(wg.Player):
     """Un jugador de wii_gamepad con el Wiimote leído por HID, con el Nunchuk o el Classic."""
 
-    def __init__(self, bridge, wiimote, number, pad):
+    def __init__(self, bridge, wiimote, number, pad, ident=None):
         super().__init__(bridge, wiimote.path, wiimote, number, pad)
-        self.id = wiimote.path  # no hay sysfs para leer la MAC
+        # Su MAC, como en Linux (así el nombre y el perfil de cada Wiimote se guardan igual);
+        # si no se pudo saber, la ruta HID.
+        self.id = ident or wiimote.path
         self.reposo_nunchuk = False  # el próximo dato del stick dice dónde está su reposo
 
     def start(self):
@@ -590,8 +592,10 @@ class BridgeWindows(wg.Bridge):
     abrir(ruta) da un MandoHid o None; rutas() da las rutas HID presentes; esperar(objetos, s)
     espera a que llegue algo. Se pasan aparte para poder probarlo sin Windows."""
 
-    def __init__(self, pad, mouse, config_path, rutas, abrir, esperar, crear_pad=PadWindows, desconectar=None):
+    def __init__(self, pad, mouse, config_path, rutas, abrir, esperar, crear_pad=PadWindows, desconectar=None,
+                 identificar=None):
         self.rutas, self.abrir, self.esperar, self.crear_pad = rutas, abrir, esperar, crear_pad
+        self.identificar = identificar  # identificar(ruta) -> MAC del Wiimote o None
         self.desconectar = desconectar  # desconectar(ruta) -> True si cortó el Bluetooth del Wiimote
         self.dormidos = {}  # ruta -> cuándo volver a probarla
         self.al_esperar = None  # se llama en cada vuelta (las teclas de la consola)
@@ -645,7 +649,11 @@ class BridgeWindows(wg.Bridge):
                 self.dormidos[ruta] = math.inf
                 continue
             wiimote = WiimoteWindows(ruta, mando)
-            number = self.free_number(ruta)
+            try:
+                ident = (self.identificar(ruta) if self.identificar else None) or ruta
+            except OSError:
+                ident = ruta
+            number = self.free_number(ident)
             if number is None:
                 if not self.full_warned:
                     self.full_warned = True
@@ -662,7 +670,7 @@ class BridgeWindows(wg.Bridge):
             if pad is None:
                 wiimote.cerrar()
                 continue
-            p = PlayerWindows(self, wiimote, number, pad)
+            p = PlayerWindows(self, wiimote, number, pad, ident)
             try:
                 p.start()
             except OSError as err:
@@ -916,7 +924,8 @@ def main():
     bridge = BridgeWindows(pad, MouseWindows(), args.config,
                            rutas=lambda: wp.rutas_hid(hid, setupapi),
                            abrir=lambda ruta: wp.abrir_wiimote(hid, kernel32, ruta),
-                           esperar=esperar_windows(kernel32), desconectar=desconectar_ruta)
+                           esperar=esperar_windows(kernel32), desconectar=desconectar_ruta,
+                           identificar=wp.mac_de_ruta)
     combo = wg.MOUSE_COMBOS.get(cfg["mouse_combo"], wg.MOUSE_COMBOS["none"])[1]
     print(f"Configuración: {args.config}")
     if ruta_registro:

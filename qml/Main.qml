@@ -394,6 +394,7 @@ ApplicationWindow {
                     Repeater {
                         model: app.players
                         Card {
+                            id: playerCard
                             width: 300
                             height: 164
                             required property var modelData
@@ -419,11 +420,19 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         Label { text: modelData.name; font.pixelSize: 16; font.weight: Font.DemiBold; color: t.text }
                                         Label {
-                                            text: modelData.profile
+                                            text: modelData.profile + (modelData.customProfile ? "" : " (por defecto)")
                                             color: t.sub
                                             elide: Text.ElideRight
                                             Layout.fillWidth: true
                                         }
+                                    }
+                                    SoftButton {
+                                        text: t.icons === "" ? "Editar" : ""
+                                        glyph: "\uE70F"
+                                        visible: modelData.id !== undefined
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: "Nombre y perfil de este Wiimote"
+                                        onClicked: deviceDialog.edit(playerCard.modelData)
                                     }
                                 }
                                 RowLayout {
@@ -647,6 +656,33 @@ ApplicationWindow {
                 title: "Modo mouse"
                 subtitle: "Usa el Wiimote como mouse para moverte por Windows sin levantarte."
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        SectionTitle { text: "Tu mando" }
+                        Sub { Layout.fillWidth: true; text: "Los botones se nombran como en él." }
+                    }
+                    Row {
+                        Repeater {
+                            model: app.mousePads
+                            delegate: Button {
+                                id: mpBtn
+                                required property var modelData
+                                readonly property bool on: app.mousePad === modelData.id
+                                implicitHeight: 34
+                                leftPadding: 14
+                                rightPadding: 14
+                                contentItem: Label { text: mpBtn.modelData.label; color: t.text; font.weight: mpBtn.on ? Font.DemiBold : Font.Normal }
+                                background: Rectangle { color: mpBtn.on ? t.chip : mpBtn.hovered ? t.cardHover : t.card; border.color: t.border; radius: 6 }
+                                onClicked: app.mousePad = modelData.id
+                            }
+                        }
+                    }
+                }
+
                 Card {
                     Layout.fillWidth: true
                     implicitHeight: mouseCol.implicitHeight + 32
@@ -656,8 +692,8 @@ ApplicationWindow {
                         anchors.margins: 16
                         spacing: 12
                         OptionRow {
-                            label: "Se activa con"
-                            options: app.mouseComboOptions
+                            label: "Entrar y salir"
+                            options: app.mouseToggleOptions
                             value: app.mouseCombo
                             onPicked: id => app.mouseCombo = id
                         }
@@ -683,28 +719,93 @@ ApplicationWindow {
                     }
                 }
 
-                SectionTitle { text: "Botones en modo mouse" }
+                SectionTitle { text: "Botones" }
                 Card {
                     Layout.fillWidth: true
-                    implicitHeight: mbCol.implicitHeight + 24
+                    implicitHeight: mouseMap.implicitHeight + 32
+                    PadMap {
+                        id: mouseMap
+                        x: 16; y: 16
+                        width: parent.width - 32
+                        model: app.mouseMap
+                        fg: t.text
+                        accent: t.accent
+                        chipBg: t.chip
+                        chipHover: t.border
+                        textColor: t.text
+                        fontFamily: t.font
+                        onPicked: (spot, chip) => targetPicker.show(spot, chip, mouseMap)
+                    }
+                }
+                Sub {
+                    Layout.fillWidth: true
+                    text: "Toca un botón del dibujo o su etiqueta para cambiar lo que hace."
+                          + (app.mousePad === "classic" ? " x, y y el stick derecho no se usan en el modo mouse."
+                                                        : " El B del Wiimote está por detrás (punteado).")
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    SectionTitle { text: "Combinaciones"; Layout.fillWidth: true }
+                    SoftButton { text: "Añadir"; glyph: ""; onClicked: comboDialog.ask() }
+                }
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: combosCol.implicitHeight + 24
                     ColumnLayout {
-                        id: mbCol
+                        id: combosCol
                         anchors.fill: parent
                         anchors.margins: 12
                         anchors.leftMargin: 16
                         anchors.rightMargin: 16
                         spacing: 6
+                        Sub {
+                            Layout.fillWidth: true
+                            text: "De 2 a 4 botones apretados casi a la vez. Si C o Z están en una combinación, su función normal actúa al soltarlos."
+                        }
                         Repeater {
-                            model: app.mouseRows
-                            OptionRow {
+                            model: app.mouseCombos
+                            delegate: RowLayout {
+                                id: comboRow
                                 required property var modelData
-                                label: modelData.label
-                                options: app.mouseActionOptions
-                                value: modelData.action
-                                onPicked: id => app.setMouseButton(modelData.source, id)
+                                Layout.fillWidth: true
+                                spacing: 10
+                                opacity: modelData.usable ? 1 : 0.55
+                                Label { text: comboRow.modelData.buttons; color: t.text; font.weight: Font.DemiBold }
+                                Label { text: comboRow.modelData.action; color: t.sub; Layout.fillWidth: true; elide: Text.ElideRight }
+                                SoftButton {
+                                    text: t.icons === "" ? "Quitar" : ""
+                                    glyph: ""
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Quitar esta combinación"
+                                    onClicked: app.removeCombo(comboRow.modelData.index)
+                                }
                             }
                         }
+                        Sub { visible: app.mouseCombos.length === 0; text: "No hay combinaciones." }
                     }
+                }
+
+                Card {
+                    Layout.fillWidth: true
+                    implicitHeight: kbCol.implicitHeight + 32
+                    ColumnLayout {
+                        id: kbCol
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 4
+                        Label { text: "Teclado en pantalla"; color: t.text; font.weight: Font.DemiBold }
+                        Sub {
+                            Layout.fillWidth: true
+                            text: "Se abre con el botón que tenga «Teclado en pantalla» (el 2, de entrada). Con el teclado visible, la cruceta o el stick eligen la tecla, A la escribe, B borra, C lo cierra, Z pone mayúsculas, 1 es espacio, 2 es Enter y Home muestra los atajos."
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Sub { Layout.fillWidth: true; text: "Vuelve a dejar el modo mouse como venía." }
+                    SoftButton { text: "Restaurar el modo mouse"; danger: true; onClicked: app.restoreMouse() }
                 }
                 Item { implicitHeight: 24 }
             }
@@ -983,10 +1084,12 @@ ApplicationWindow {
         id: targetPicker
         property var spot: null
         property Item chip: null
-        function show(sp, c) {
+        property Item owner: padMap  // el PadMap de donde viene (perfiles o modo mouse)
+        function show(sp, c, from) {
             spot = sp
             chip = c
-            padMap.hover = sp.src
+            owner = from || padMap
+            owner.hover = sp.src
             open()
             Qt.callLater(place)
         }
@@ -1004,7 +1107,7 @@ ApplicationWindow {
             else
                 y = Math.max(8, win.height - h - 8)
         }
-        onClosed: padMap.hover = ""
+        onClosed: owner.hover = ""
         onHeightChanged: if (visible) place()
         onOpened: place()
         width: 340
@@ -1012,8 +1115,13 @@ ApplicationWindow {
         modal: false
         background: Rectangle { color: t.card; radius: 10; border.color: t.border }
         readonly property var faceColors: ({ A: "#2ec27e", B: "#e01b24", X: "#3584e4", Y: "#f6d32d" })
+        readonly property bool mouse: spot !== null && spot.mouse === true
+        readonly property string current: spot ? spot.current : ""
         function pick(value) {
-            app.setSpot(spot.src, value)
+            if (mouse)
+                app.setMouseSpot(spot.src, value)
+            else
+                app.setSpot(spot.src, value)
             close()
         }
         contentItem: ColumnLayout {
@@ -1023,9 +1131,16 @@ ApplicationWindow {
                 color: t.text
                 font.weight: Font.DemiBold
             }
+            Sub {
+                Layout.fillWidth: true
+                visible: targetPicker.spot !== null && targetPicker.spot.pointer === true
+                font.pixelSize: 12
+                text: "Ahora la cruceta mueve el puntero. Lo que elijas se usa cuando no lo mueve."
+            }
             // sticks: una lista
             Repeater {
-                model: targetPicker.spot && targetPicker.spot.kind === "stick" ? app.stickTargets : []
+                model: !targetPicker.spot || targetPicker.spot.kind !== "stick" ? []
+                       : targetPicker.mouse ? app.mouseMoveOptions : app.stickTargets
                 delegate: SoftButton {
                     required property var modelData
                     Layout.fillWidth: true
@@ -1033,52 +1148,67 @@ ApplicationWindow {
                     background: Rectangle {
                         radius: 6
                         color: parent.hovered ? t.cardHover : t.card
-                        border.color: targetPicker.spot && targetPicker.spot.value === modelData.id ? t.accent : t.border
-                        border.width: targetPicker.spot && targetPicker.spot.value === modelData.id ? 2 : 1
+                        border.color: targetPicker.current === modelData.id ? t.accent : t.border
+                        border.width: targetPicker.current === modelData.id ? 2 : 1
                     }
                     onClicked: targetPicker.pick(modelData.id)
                 }
             }
-            // botones: por secciones
-            Repeater {
-                model: targetPicker.spot && targetPicker.spot.kind !== "stick" ? app.targetSections : []
-                delegate: ColumnLayout {
-                    id: sec
-                    required property var modelData
-                    Layout.fillWidth: true
-                    spacing: 6
-                    Label { text: sec.modelData.title; color: t.sub; font.pixelSize: 12; font.weight: Font.DemiBold }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        Repeater {
-                            model: sec.modelData.items
-                            delegate: Button {
-                                id: tb
-                                required property var modelData
-                                readonly property bool current: targetPicker.spot !== null && targetPicker.spot.value === modelData.id
-                                width: modelData.face ? 40 : 52
-                                height: 36
-                                ToolTip.visible: hovered
-                                ToolTip.delay: 500
-                                ToolTip.text: modelData.tip
-                                contentItem: Label {
-                                    text: tb.modelData.label
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.weight: Font.Bold
-                                    color: tb.modelData.face ? (tb.modelData.id === "Y" ? "#1e1e1e" : "white") : t.text
+            // botones: por secciones (con scroll si no caben, como en el modo mouse)
+            ScrollView {
+                id: pickScroll
+                visible: targetPicker.spot !== null && targetPicker.spot.kind !== "stick"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(pickInner.implicitHeight, 400)
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    id: pickInner
+                    width: pickScroll.availableWidth
+                    spacing: 8
+                    Repeater {
+                        model: !targetPicker.spot || targetPicker.spot.kind === "stick" ? []
+                               : targetPicker.mouse ? app.mouseActionSections : app.targetSections
+                        delegate: ColumnLayout {
+                            id: sec
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Label { text: sec.modelData.title; color: t.sub; font.pixelSize: 12; font.weight: Font.DemiBold }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: sec.modelData.items
+                                    delegate: Button {
+                                        id: tb
+                                        required property var modelData
+                                        readonly property bool current: targetPicker.current === modelData.id
+                                        width: modelData.face ? 40 : targetPicker.mouse ? 152 : 52
+                                        height: 36
+                                        ToolTip.visible: hovered
+                                        ToolTip.delay: 500
+                                        ToolTip.text: modelData.tip
+                                        contentItem: Label {
+                                            text: tb.modelData.label
+                                            elide: Text.ElideRight
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            font.weight: Font.Bold
+                                            color: tb.modelData.face ? (tb.modelData.id === "Y" ? "#1e1e1e" : "white") : t.text
+                                        }
+                                        background: Rectangle {
+                                            radius: tb.modelData.face ? 18 : 6
+                                            color: tb.modelData.face ? targetPicker.faceColors[tb.modelData.id]
+                                                   : tb.current ? Qt.rgba(t.accent.r, t.accent.g, t.accent.b, 0.3)
+                                                   : tb.hovered ? t.cardHover : t.chip
+                                            opacity: tb.modelData.face && !tb.current && !tb.hovered ? 0.8 : 1
+                                            border.color: tb.current ? t.accent : "transparent"
+                                            border.width: 3
+                                        }
+                                        onClicked: targetPicker.pick(modelData.id)
+                                    }
                                 }
-                                background: Rectangle {
-                                    radius: tb.modelData.face ? 18 : 6
-                                    color: tb.modelData.face ? targetPicker.faceColors[tb.modelData.id]
-                                           : tb.current ? Qt.rgba(t.accent.r, t.accent.g, t.accent.b, 0.3)
-                                           : tb.hovered ? t.cardHover : t.chip
-                                    opacity: tb.modelData.face && !tb.current && !tb.hovered ? 0.8 : 1
-                                    border.color: tb.current ? t.accent : "transparent"
-                                    border.width: 3
-                                }
-                                onClicked: targetPicker.pick(modelData.id)
                             }
                         }
                     }
@@ -1280,6 +1410,115 @@ ApplicationWindow {
                     visible: learnDialog.state_ === "summary"
                     text: "Terminar"
                     onClicked: learnDialog.close()
+                }
+            }
+        }
+    }
+
+    // Nombre y perfil de un Wiimote (como su página en Linux)
+    Dialog_ {
+        id: deviceDialog
+        property var player: null
+        function edit(p) {
+            player = p
+            devName.text = p.name.startsWith("Jugador ") ? "" : p.name
+            devProfile.currentIndex = p.customProfile ? app.profiles.indexOf(p.profile) + 1 : 0
+            open()
+        }
+        title: "Wiimote del jugador " + (player ? player.number : "")
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            Label { text: "Nombre"; color: t.text }
+            TextField {
+                id: devName
+                Layout.fillWidth: true
+                placeholderText: deviceDialog.player ? "Jugador " + deviceDialog.player.number : ""
+                color: t.text
+                onAccepted: devOk.clicked()
+            }
+            Label { text: "Perfil"; color: t.text }
+            Combo {
+                id: devProfile
+                Layout.fillWidth: true
+                model: ["Perfil por defecto (" + app.activeProfile + ")"].concat(app.profiles)
+            }
+            Sub {
+                Layout.fillWidth: true
+                text: "Se recuerda para este Wiimote aunque lo apagues. Su MAC: " + (deviceDialog.player ? deviceDialog.player.id : "")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SoftButton { text: "Cancelar"; onClicked: deviceDialog.close() }
+                AccentButton {
+                    id: devOk
+                    text: "Guardar"
+                    onClicked: {
+                        app.setDevice(deviceDialog.player.id, devName.text,
+                                      devProfile.currentIndex > 0 ? app.profiles[devProfile.currentIndex - 1] : "")
+                        deviceDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    // Añadir una combinación del modo mouse (como add_combo en Linux)
+    Dialog_ {
+        id: comboDialog
+        property var chosen: []
+        function ask() {
+            chosen = []
+            comboAction.currentIndex = 0
+            comboError.text = ""
+            open()
+        }
+        title: "Añadir combinación"
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            Sub { Layout.fillWidth: true; text: "Elige de 2 a 4 botones y qué hacen juntos." }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: app.comboSources
+                    delegate: Button {
+                        id: cs
+                        required property var modelData
+                        readonly property bool on: comboDialog.chosen.indexOf(modelData.id) >= 0
+                        implicitWidth: 64
+                        implicitHeight: 36
+                        contentItem: Label { text: cs.modelData.label; color: cs.on ? "white" : t.text; horizontalAlignment: Text.AlignHCenter; font.weight: Font.Bold }
+                        background: Rectangle { radius: 6; color: cs.on ? t.accent : cs.hovered ? t.cardHover : t.chip }
+                        onClicked: {
+                            const c = comboDialog.chosen.slice()
+                            const i = c.indexOf(modelData.id)
+                            if (i >= 0) c.splice(i, 1); else c.push(modelData.id)
+                            comboDialog.chosen = c
+                        }
+                    }
+                }
+            }
+            Combo {
+                id: comboAction
+                Layout.fillWidth: true
+                model: app.comboActions
+                textRole: "label"
+                valueRole: "id"
+            }
+            Label { id: comboError; color: t.danger; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SoftButton { text: "Cancelar"; onClicked: comboDialog.close() }
+                AccentButton {
+                    text: "Añadir"
+                    onClicked: {
+                        comboError.text = app.addCombo(comboDialog.chosen, comboAction.currentValue)
+                        if (comboError.text === "") comboDialog.close()
+                    }
                 }
             }
         }

@@ -42,7 +42,7 @@ Item {
         const sizes = {}
         for (let i = 0; i < spots.length; i++) {
             const it = chipRep.itemAt(i)
-            if (it)
+            if (it && spots[i].chip !== false)  // en el modo mouse, x, y y el stick derecho no llevan
                 sizes[spots[i].src] = [it.implicitWidth, it.implicitHeight]
         }
         const sideW = { l: 0, r: 0 }
@@ -102,6 +102,8 @@ Item {
         let best = null, bestD = 0
         for (let i = 0; i < model.spots.length; i++) {
             const sp = model.spots[i]
+            if (sp.chip === false)
+                continue
             const reach = (sp.circle ? sp.r : Math.max(sp.w, sp.h) / 2) + 8
             const d = Math.hypot(bx - sp.x, by - sp.y)
             if (d <= reach && (best === null || d < bestD)) {
@@ -267,8 +269,15 @@ Item {
             ctx.save()
             ctx.translate(g.ox, g.oy)
             ctx.scale(g.scale, g.scale)
-            if (map.model.key === "classic") {
+            if (map.model.key.endsWith("classic")) {
                 drawClassic(ctx, spots)
+            } else if (map.model.key === "mouse-wiimote") {
+                // El Wiimote sin Nunchuk: el mismo dibujo corrido (sus botones ya vienen corridos)
+                ctx.save()
+                ctx.translate(-180, 0)
+                drawWiimote(ctx)
+                ctx.restore()
+                drawSpots(ctx, spots)
             } else {
                 drawNunchuk(ctx)
                 drawWiimote(ctx)

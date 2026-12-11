@@ -280,6 +280,16 @@ class Puente(Base):
         self.pulsar(A)
         self.assertIn("A", self.gamepad.botones)
 
+    def test_cada_wiimote_con_su_nombre_y_perfil_por_mac(self):
+        cfg = wg.load_config(self.config)
+        cfg["devices"]["D8:6B:F7:EC:72:19"] = {"name": "Rojo", "profile": "Roblox"}
+        wg.save_config(cfg, self.config)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.bridge.reload()
+        self.bridge.identificar = lambda ruta: "D8:6B:F7:EC:72:19"
+        p = self.conectar()
+        self.assertEqual((p.id, p.label, p.profile_name), ("D8:6B:F7:EC:72:19", "Rojo", "Roblox"))
+
     def test_pila(self):
         p = self.conectar()
         antes = len(self.mando.escritos)
