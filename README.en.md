@@ -1,11 +1,11 @@
 # Wii Gamepad
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
-![Linux](https://img.shields.io/badge/platform-Linux-informational)
+![Linux and Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational)
 [![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/alexdev07)
 
 Use a Wii Remote (with or without Nunchuk, or with a Classic Controller / Classic Pro) as an
-Xbox 360 controller on Linux: Steam, Proton,
+Xbox 360 controller on Linux and Windows: Steam, Proton,
 Rocket League, Geometry Dash, Roblox (Sober) and any game with controller support.
 
 ![Live Wiimote: buttons, Nunchuk stick, gyro and switching profiles without restarting](docs/demo.gif)
@@ -73,6 +73,19 @@ Requirements: a kernel with `hid-wiimote` and `uinput` (every common one), BlueZ
 and `sudo` or `doas`. The window uses GTK4 and libadwaita 1.5 or newer (installed by
 `install.sh`); older distros such as Debian 12 get the classic window instead. Works on X11 and
 Wayland.
+
+### Windows (beta)
+
+Download `WiiGamepad-…-instalador.exe` from the [latest release](https://github.com/AlexGameDev07/wii-gamepad/releases/latest)
+and run it. It also installs the ViGEmBus driver (the virtual Xbox controller) if needed. In the
+app, click **Emparejar Wiimote** and press the red SYNC button: no need to go through the
+Windows Bluetooth settings. A short tutorial shows each section the first time.
+
+It has the same features as on Linux: profiles with the drawn controller and "Configurar con tu
+mando", mouse mode with the on-screen keyboard, Nunchuk and Classic, several Wiimotes with their
+own name and profile, alerts with sounds, battery and auto power-off. It updates itself from the
+app (Ajustes → Actualizaciones). Not yet: Motion Plus, accelerometer or the speaker. There is
+also a portable version (`…-portatil.zip`) that does not update itself.
 
 ## Pair the Wiimote (first time only)
 

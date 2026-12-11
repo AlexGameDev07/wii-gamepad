@@ -120,5 +120,45 @@ class Actualizar(unittest.TestCase):
         self.assertFalse(wu.password_ok("mala", run))
 
 
+
+class InstaladorWindows(unittest.TestCase):
+    URL = "https://github.com/AlexGameDev07/wii-gamepad/releases/download/v9.0/"
+
+    def release(self, *nombres):
+        return {"tag_name": "v9.0", "target_commitish": "main", "tarball_url": "https://x/t.tar.gz",
+                "assets": [{"name": n, "browser_download_url": self.URL + n, "size": 5} for n in nombres]
+                + [{"name": "malo-instalador.exe", "browser_download_url": "https://otro.sitio/x.exe"}]}
+
+    def test_elige_el_instalador(self):
+        info = wu.latest(fetch=lambda: self.release("wii-gamepad.tar.gz", "WiiGamepad-9.0-portatil.zip",
+                                                     "WiiGamepad-9.0-instalador.exe"))
+        self.assertEqual(wu.windows_installer(info),
+                         {"name": "WiiGamepad-9.0-instalador.exe", "url": self.URL + "WiiGamepad-9.0-instalador.exe",
+                          "size": 5})
+        self.assertNotIn("malo-instalador.exe", info["assets"])  # solo lo que viene de este repo
+        self.assertIsNone(wu.windows_installer(wu.latest(fetch=lambda: self.release("wii-gamepad.tar.gz"))))
+
+    def test_descarga(self):
+        import io
+
+        class Resp(io.BytesIO):
+            headers = {"Content-Length": "5"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pasos = []
+            dest = wu.download("https://x/u", Path(tmp) / "x.exe", pasos.append, 5, opener=lambda *a, **k: Resp(b"12345"))
+            self.assertEqual(dest.read_bytes(), b"12345")
+            self.assertEqual(pasos[-1], 1.0)
+            with self.assertRaises(OSError):  # incompleta: no queda nada
+                wu.download("https://x/u", Path(tmp) / "y.exe", size=9, opener=lambda *a, **k: Resp(b"123"))
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["x.exe"])
+
+
 if __name__ == "__main__":
     unittest.main()

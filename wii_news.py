@@ -7,10 +7,20 @@ Para una versión nueva: sube VERSION y agrega su entrada arriba en RELEASES. Pa
 agrega una entrada a NOTICES con un id que no se haya usado. target dice a dónde lleva «action»:
 "preferences:<página>" (general, alerts o experimental) o "mouse" (la página del modo mouse)."""
 
-VERSION = "1.5"
+VERSION = "1.6"
 
 # Cada página: (icono simbólico, título, texto)
 RELEASES = [
+    {"version": "1.6", "title": "Novedades de Wii Gamepad 1.6", "pages": [
+        ("wii-applications-games-symbolic", "Ahora también en Windows",
+         "Wii Gamepad tiene versión para Windows (beta): empareja los Wiimotes sin ir a Bluetooth y los "
+         "convierte en mandos de Xbox. Su instalador está en la página de la versión en GitHub."),
+        ("wii-input-mouse-symbolic", "Todo lo de Linux, en las dos",
+         "En Windows también hay modo mouse con teclado en pantalla, el editor con el mando dibujado, "
+         "«Configurar con tu mando», avisos con sonido, apagado sin uso y un nombre y perfil para cada Wiimote."),
+        ("wii-software-update-available-symbolic", "Se actualiza sola, también en Windows",
+         "La versión de Windows avisa cuando sale una nueva y se instala con un clic."),
+    ]},
     {"version": "1.5", "title": "Novedades de Wii Gamepad 1.5", "pages": [
         ("wii-bluetooth-active-symbolic", "Emparejar sin ir a Bluetooth",
          "Si usaste el Wiimote en una Wii, «Reemparejar» lo deja listo otra vez: enciende el Bluetooth "

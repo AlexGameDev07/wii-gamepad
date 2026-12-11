@@ -1,11 +1,11 @@
 # Wii Gamepad
 
 [![Licencia: GPL v3](https://img.shields.io/badge/licencia-GPLv3-blue.svg)](LICENSE)
-![Linux](https://img.shields.io/badge/plataforma-Linux-informational)
+![Linux y Windows](https://img.shields.io/badge/plataforma-Linux%20%7C%20Windows-informational)
 [![Apóyame en Ko-fi](https://img.shields.io/badge/Ko--fi-ap%C3%B3yame-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/alexdev07)
 
 Usa un Wiimote (con o sin Nunchuk, o con un Classic Controller / Classic Pro) como mando de
-Xbox 360 en Linux: Steam, Proton,
+Xbox 360 en Linux y Windows: Steam, Proton,
 Rocket League, Geometry Dash, Roblox (Sober) y cualquier juego con soporte de mando.
 
 ![Wiimote en vivo: botones, stick del Nunchuk, giroscopio y cambio de perfil sin reiniciar](docs/demo.gif)
@@ -72,6 +72,19 @@ Requisitos: kernel con `hid-wiimote` y `uinput` (todos los habituales), BlueZ, P
 y `sudo` o `doas`. La ventana usa GTK4 y libadwaita 1.5 o más reciente (las instala
 `install.sh`); en distros más antiguas, como Debian 12, se abre la ventana clásica.
 Funciona en X11 y Wayland.
+
+### Windows (beta)
+
+Descarga `WiiGamepad-…-instalador.exe` de la [última versión](https://github.com/AlexGameDev07/wii-gamepad/releases/latest)
+y ábrelo. Instala también el driver ViGEmBus (el mando de Xbox virtual) si no lo tienes. En la
+app, **Emparejar Wiimote** y el botón rojo SYNC: no hace falta pasar por la configuración de
+Bluetooth de Windows. Un tutorial corto te muestra cada apartado la primera vez.
+
+Tiene lo mismo que en Linux: perfiles con el mando dibujado y «Configurar con tu mando», modo
+mouse con teclado en pantalla, Nunchuk y Classic, varios Wiimotes con nombre y perfil propios,
+avisos con sonido, batería y apagado sin uso. Se actualiza desde la propia app (Ajustes →
+Actualizaciones). Aún no: Motion Plus, acelerómetro ni la bocina. También hay una versión
+portátil (`…-portatil.zip`), que no se actualiza sola.
 
 ## Vincular el Wiimote (solo la primera vez)
 
