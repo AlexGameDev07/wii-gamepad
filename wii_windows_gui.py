@@ -564,6 +564,9 @@ def mostrar(ventana):
 
 
 def main(argv=None):
+    if "--teclado" in (sys.argv[1:] if argv is None else argv):  # la ventana del teclado (WiiGamepad.exe)
+        import wii_windows_teclado
+        return wii_windows_teclado.main([])
     parser = argparse.ArgumentParser(description="Wii Gamepad para Windows (ventana)")
     parser.add_argument("--config", type=Path, default=wg.CONFIG, help=argparse.SUPPRESS)
     parser.add_argument("--minimizado", action="store_true", help="arrancar en la bandeja del sistema")
@@ -630,7 +633,8 @@ def main(argv=None):
                 icono.showMessage("Wii Gamepad sigue funcionando",
                                   "Los Wiimotes siguen conectados. Para salir, usa el ícono de la bandeja.",
                                   QSystemTrayIcon.MessageIcon.Information, 4000)
-        ventana.closing.connect(lambda *_: al_cerrar())
+        # closing(QQuickCloseEvent*) no se puede conectar desde Python: se mira cuándo se oculta.
+        ventana.visibleChanged.connect(lambda visible: visible or al_cerrar())
     else:
         app.setQuitOnLastWindowClosed(True)
     if not args.minimizado or not icono:

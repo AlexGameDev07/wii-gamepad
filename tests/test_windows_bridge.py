@@ -475,6 +475,84 @@ class SinEvdev(unittest.TestCase):
                 self.assertEqual(valor, getattr(ecodes, nombre), nombre)
 
 
+class ProcesoFalso:
+    """Hace de la ventana del teclado: guarda los estados que le manda el puente."""
+
+    def __init__(self):
+        self.stdin = io.BytesIO()
+        self.stdin.close = lambda: None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        return 0
+
+    def estados(self):
+        import json
+        return [json.loads(linea) for linea in self.stdin.getvalue().splitlines()]
+
+
+class Teclado(Base):
+    """El teclado en pantalla de Linux en Windows: la cruceta elige, A escribe en Unicode."""
+
+    def setUp(self):
+        super().setUp()
+        self.proceso = ProcesoFalso()
+        kb = self.bridge.kb
+        kb._spawn = lambda _flag: self.proceso
+        kb._hay_qt = lambda: True
+        self.conectar()
+        self.pulsar(MAS_MENOS, SOLTAR)  # modo mouse
+        self.pulsar(botones(0, 0x01), SOLTAR)  # 2 = teclado
+        self.enviados.clear()
+
+    def escrito(self):
+        return "".join(chr(c) for tipo, c, flags in self.enviados
+                       if tipo == "unicode" and not flags & ww.KEYEVENTF_KEYUP)
+
+    def test_2_lo_abre_en_su_ventana(self):
+        self.assertTrue(self.bridge.kb.visible)
+        self.assertTrue(self.proceso.estados()[-1]["show"])
+
+    def test_cruceta_elige_y_a_escribe_sin_mover_el_mouse(self):
+        self.pulsar(DERECHA, SOLTAR, A, SOLTAR)  # fila de qwerty: q -> w
+        self.assertEqual(self.escrito(), "w")
+        self.assertFalse([ev for ev in self.enviados if ev[0] == "mover"])
+        self.assertEqual(self.proceso.estados()[-1]["col"], 1)
+
+    def test_tecla_muerta_junta_el_acento(self):
+        kb = self.bridge.kb
+        for accion in ("dead:dead_acute", "a", "dead:dead_acute", "x", "dead:dead_diaeresis", "u"):
+            kb.activate(accion)
+        self.assertEqual(self.escrito(), "á´xü")
+
+    def test_mayusculas_y_enie(self):
+        kb = self.bridge.kb
+        kb.activate("shift")
+        kb.activate("ñ")
+        kb.activate("ñ")
+        self.assertEqual(self.escrito(), "Ññ")
+
+    def test_borrar_y_enter_son_teclas_de_windows(self):
+        self.bridge.kb.activate("backspace")
+        self.bridge.kb.activate("enter")
+        self.assertEqual([vk for tipo, vk, flags in self.enviados if tipo == "tecla" and not flags & 2], [0x08, 0x0D])
+
+    def test_c_lo_cierra(self):
+        self.bridge.kb.activate("hide")
+        self.assertFalse(self.bridge.kb.visible)
+        self.assertFalse(self.proceso.estados()[-1]["show"])
+
+    def test_sin_pyside_abre_el_de_windows(self):
+        kb = self.bridge.kb
+        kb.hide()
+        kb.sin_ventana, abiertos = True, []
+        kb._abrir_osk = lambda: abiertos.append(True)
+        kb.show()
+        self.assertEqual((abiertos, kb.visible), ([True], False))
+
+
 class SendInput(unittest.TestCase):
     @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "tamaños de 64 bits")
     def test_input_mide_lo_mismo_que_en_windows(self):
@@ -487,6 +565,8 @@ class SendInput(unittest.TestCase):
         self.assertEqual((arreglo[0].type, arreglo[0].u.mi.dx, arreglo[0].u.mi.dy), (0, 3, -2))
         self.assertEqual((arreglo[1].u.mi.dwFlags, arreglo[1].u.mi.mouseData), (0x0800, 120))
         self.assertEqual((arreglo[2].type, arreglo[2].u.ki.wVk, arreglo[2].u.ki.dwFlags), (1, 0x41, 2))
+        arreglo = ww.a_inputs([("unicode", ord("ñ"), ww.KEYEVENTF_UNICODE)])
+        self.assertEqual((arreglo[0].type, arreglo[0].u.ki.wVk, arreglo[0].u.ki.wScan), (1, 0, ord("ñ")))
 
     def test_todas_las_teclas_de_las_acciones_tienen_tecla_de_windows(self):
         codigos = {c for teclas, _ in wg.MOUSE_ACTIONS.values() for c in teclas}

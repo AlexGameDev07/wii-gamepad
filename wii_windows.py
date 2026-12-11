@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AlexDev07
-"""Wii Gamepad en Windows (en pruebas): Wiimote -> mando virtual de Xbox 360.
+r"""Wii Gamepad en Windows (en pruebas): Wiimote -> mando virtual de Xbox 360.
 
 Usa la misma lógica que en Linux (wii_gamepad.py: perfiles, combinaciones y modo mouse)
 y solo cambia lo que depende del sistema: lee el Wiimote por HID, crea el mando con
@@ -26,6 +26,7 @@ import threading
 import time
 
 import wii_gamepad as wg
+import wii_keyboard
 import wii_windows_pair as wp
 from wii_news import VERSION
 from wii_gamepad import e
@@ -156,12 +157,13 @@ VK = {e.KEY_BACKSPACE: (0x08, False), e.KEY_TAB: (0x09, False), e.KEY_ENTER: (0x
 # Botón del mouse -> (flag al apretar, flag al soltar) de MOUSEINPUT
 CLICS = {e.BTN_LEFT: (0x0002, 0x0004), e.BTN_RIGHT: (0x0008, 0x0010), e.BTN_MIDDLE: (0x0020, 0x0040)}
 MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, WHEEL_DELTA = 0x0001, 0x0800, 120
-KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
+KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0001, 0x0002, 0x0004
 
 
 class UiSendInput:
     """Hace de UInput para wii_gamepad.Mouse. Junta los eventos hasta syn() y los manda de una
-    vez a enviar(), como tuplas: ("mover", dx, dy), ("mouse", flags, data), ("tecla", vk, flags)."""
+    vez a enviar(), como tuplas: ("mover", dx, dy), ("mouse", flags, data), ("tecla", vk, flags)
+    y ("unicode", carácter, flags) para lo que escribe el teclado en pantalla."""
 
     def __init__(self, enviar):
         self.enviar = enviar
@@ -176,6 +178,8 @@ class UiSendInput:
             self.cola.append(("mouse", MOUSEEVENTF_WHEEL, value * WHEEL_DELTA))
         elif etype == e.EV_KEY and code in CLICS:
             self.cola.append(("mouse", CLICS[code][0 if value else 1], 0))
+        elif etype == e.EV_KEY and isinstance(code, str):  # un carácter del teclado en pantalla
+            self.cola.append(("unicode", ord(code), KEYEVENTF_UNICODE | (0 if value else KEYEVENTF_KEYUP)))
         elif etype == e.EV_KEY and code in VK:
             vk, extendida = VK[code]
             flags = (KEYEVENTF_EXTENDEDKEY if extendida else 0) | (0 if value else KEYEVENTF_KEYUP)
@@ -217,6 +221,8 @@ def a_inputs(eventos):
             arreglo[i].type, arreglo[i].u.mi = 0, MouseInput(dx=a, dy=b, dwFlags=MOUSEEVENTF_MOVE)
         elif tipo == "mouse":
             arreglo[i].type, arreglo[i].u.mi = 0, MouseInput(dwFlags=a, mouseData=b)
+        elif tipo == "unicode":
+            arreglo[i].type, arreglo[i].u.ki = 1, KeybdInput(wScan=a, dwFlags=b)
         else:
             arreglo[i].type, arreglo[i].u.ki = 1, KeybdInput(wVk=a, dwFlags=b)
     return arreglo
@@ -236,36 +242,109 @@ class MouseWindows(wg.Mouse):
         self.velocity, self.frac, self.last_t = (0.0, 0.0), [0.0, 0.0], None
 
 
-class TecladoWindows:
-    """En vez del teclado en pantalla propio (usa X11), abre el de Windows."""
+class DistribucionWindows:
+    """Hace de wii_keyboard.Layout en Windows. Las letras se mandan como Unicode (KEYEVENTF_UNICODE),
+    así salen igual con cualquier distribución de teclado. Las teclas muertas (´ y ¨) no existen
+    así: se guarda el acento y se junta con la letra siguiente (´ + a = á)."""
 
-    visible = auto = False
+    name = "Windows"
+    ACENTOS = {"dead_acute": "\u0301", "dead_diaeresis": "\u0308"}
+    SUELTOS = {"dead_acute": "´", "dead_diaeresis": "¨"}
+
+    def __init__(self):
+        self.pendiente = None  # la tecla muerta apretada, esperando su letra
+
+    def strokes(self, ch):
+        if self.pendiente:
+            muerta, self.pendiente = self.pendiente, None
+            junto = unir_acento(ch, self.ACENTOS[muerta])
+            if junto:
+                return [(junto, ())]
+            if ch == " ":
+                return [(self.SUELTOS[muerta], ())]
+            return [(self.SUELTOS[muerta], ()), (ch, ())]
+        return [(ch, ())]
+
+    def action_strokes(self, action, shift=False):
+        if action.startswith("dead:"):
+            muerta = action[5:]
+            if muerta not in self.ACENTOS:
+                return None
+            if self.pendiente:  # dos veces la misma: el acento suelto
+                anterior, self.pendiente = self.pendiente, None
+                return [(self.SUELTOS[anterior], ())]
+            self.pendiente = muerta
+            return []
+        if action in wii_keyboard.SPECIAL_KEYS:
+            if action == "space":
+                return self.strokes(" ")
+            pendiente, self.pendiente = self.pendiente, None
+            antes = [(self.SUELTOS[pendiente], ())] if pendiente else []
+            return antes + [(wii_keyboard.SPECIAL_KEYS[action], ())]
+        if len(action) == 1:
+            return self.strokes(action.upper() if shift else action)
+        return []  # acciones del propio teclado (página, mayúsculas, cerrar)
+
+
+def unir_acento(letra, acento):
+    """La letra con el acento combinado en un solo carácter (á, ü...), o None si no existe."""
+    import unicodedata
+    junto = unicodedata.normalize("NFC", letra + acento)
+    return junto if len(junto) == 1 else None
+
+
+class TecladoWindows(wii_keyboard.Keyboard):
+    """El teclado en pantalla de Linux (wii_keyboard.Keyboard: la cruceta o el stick eligen la
+    tecla, A escribe...) con su ventana dibujada por wii_windows_teclado.py en otro proceso, que
+    no le quita el foco al campo de texto. Sin PySide6 abre el teclado de Windows (osk.exe)."""
+
+    def __init__(self, tap, shortcuts=None):
+        super().__init__(tap, shortcuts)
+        self.layout = DistribucionWindows()
+        self.sin_ventana = False
+
+    @staticmethod
+    def _orden():
+        if getattr(sys, "frozen", False):  # WiiGamepad.exe --teclado
+            return [sys.executable, "--teclado"]
+        return [sys.executable, str(wg.Path(__file__).resolve().parent / "wii_windows_teclado.py")]
+
+    def _spawn(self, flag):
+        import subprocess
+        return subprocess.Popen(self._orden(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def show(self, auto=False, classic=False):
-        if auto:
+        if self.sin_ventana or not self._hay_qt():
+            if not auto:
+                self._abrir_osk()
             return
+        self.layout.pendiente = None
+        super().show(auto, classic)
+
+    def _hay_qt(self):
+        import importlib.util
+        if getattr(sys, "frozen", False) or importlib.util.find_spec("PySide6"):
+            return True
+        print("Teclado en pantalla: falta PySide6 (pip install PySide6-Essentials); se abre el de Windows")
+        self.sin_ventana = True
+        return False
+
+    @staticmethod
+    def _abrir_osk():
         try:
             os.startfile("osk.exe")
         except (OSError, AttributeError) as err:
             print(f"No se pudo abrir el teclado en pantalla ({err})")
 
-    def hide(self):
-        pass
-
     def start_watch(self):
-        pass
+        pass  # aún sin detectar el campo de texto en Windows: se abre con su botón
 
     def stop_watch(self):
         pass
 
     def watch_fd(self):
         return None
-
-    def read_focus(self):
-        return None
-
-    def close(self):
-        pass
 
 
 # --- Wiimote --------------------------------------------------------------------------
@@ -496,7 +575,7 @@ class BridgeWindows(wg.Bridge):
         self.al_esperar = None  # se llama en cada vuelta (las teclas de la consola)
         self.salir = False
         super().__init__(pad, mouse, config_path)
-        self.kb = TecladoWindows()
+        self.kb = TecladoWindows(mouse.tap, self.keyboard_shortcuts)
 
     def reload(self):
         super().reload()
@@ -590,6 +669,9 @@ class BridgeWindows(wg.Bridge):
             if owner := self.mouse_owner:
                 self.mouse.velocity = owner.mouse_velocity(now)
                 timeout = min(timeout, self.mouse.tick(now))
+                if self.kb.visible:
+                    self.kb.stick(*owner.mouse_stick, now)
+                    timeout = min(timeout, self.kb.tick(now))
             # Despierta al menos cada 0,2 s para atender las teclas.
             self.esperar([p.wiimote.mando for p in self.players.values()], max(0.0, min(timeout, 0.2)))
 
