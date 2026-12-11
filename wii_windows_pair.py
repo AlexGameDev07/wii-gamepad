@@ -16,6 +16,7 @@ deja teclearlos, pero su API sí los acepta. Sigue los mismos pasos que Dolphin
 """
 import argparse
 import ctypes
+import re
 import sys
 import threading
 import time
@@ -413,6 +414,73 @@ def estado(api):
 
 def conectados(api):
     return sorted(mac(dev.Address) for _, _, dev in wiimotes(api, 0) if dev.fConnected)
+
+
+# --- Apagar un Wiimote (como DS4Windows): cortarle el Bluetooth, y al perderlo se apaga ---
+
+IOCTL_BTH_DISCONNECT_DEVICE = 0x41000C
+CR_SUCCESS = 0
+
+
+class DevPropKey(ctypes.Structure):
+    _fields_ = [("fmtid", Guid), ("pid", ctypes.c_uint32)]
+
+
+# DEVPKEY_Device_InstanceId: {78c34fc8-104a-4aca-9ea4-524d52996e57}, 256
+INSTANCE_ID = DevPropKey(Guid(0x78C34FC8, 0x104A, 0x4ACA, (ctypes.c_uint8 * 8)(0x9E, 0xA4, 0x52, 0x4D, 0x52, 0x99,
+                                                                                 0x6E, 0x57)), 256)
+
+
+def mac_de_id(id_dispositivo):
+    r"""La MAC del id de un dispositivo Bluetooth de Windows, que la lleva al final:
+    BTHENUM\{00001124-...}_VID&0002057E_PID&0306\8&2A6A21A3&0&B8AE6E23280B_C00000000."""
+    m = re.search(r"[&\\]([0-9A-F]{12})_C[0-9A-F]*$", id_dispositivo.upper())
+    return ":".join(m.group(1)[i:i + 2] for i in range(0, 12, 2)) if m else None
+
+
+def mac_de_ruta(ruta):
+    """La MAC del Wiimote de una ruta HID: la del dispositivo Bluetooth del que cuelga. None si no se sabe."""
+    cm = ctypes.WinDLL("cfgmgr32")
+    tipo, largo = ctypes.c_uint32(), ctypes.c_uint32(0)
+    cm.CM_Get_Device_Interface_PropertyW(ruta, ctypes.byref(INSTANCE_ID), ctypes.byref(tipo), None,
+                                         ctypes.byref(largo), 0)
+    if not largo.value:
+        return None
+    buf = ctypes.create_string_buffer(largo.value)
+    if cm.CM_Get_Device_Interface_PropertyW(ruta, ctypes.byref(INSTANCE_ID), ctypes.byref(tipo), buf,
+                                            ctypes.byref(largo), 0) != CR_SUCCESS:
+        return None
+    instancia = buf.raw.decode("utf-16-le").split("\0")[0]
+    nodo = ctypes.c_uint32()
+    if cm.CM_Locate_DevNodeW(ctypes.byref(nodo), instancia, 0) != CR_SUCCESS:
+        return None
+    padre = ctypes.c_uint32()
+    for _ in range(3):  # el HID cuelga del dispositivo Bluetooth (a veces con un nivel de por medio)
+        if cm.CM_Get_Parent(ctypes.byref(padre), nodo, 0) != CR_SUCCESS:
+            return None
+        texto = ctypes.create_unicode_buffer(512)
+        if cm.CM_Get_Device_IDW(padre, texto, len(texto), 0) != CR_SUCCESS:
+            return None
+        if direccion := mac_de_id(texto.value):
+            return direccion
+        nodo = ctypes.c_uint32(padre.value)
+    return None
+
+
+def desconectar(api, direccion):
+    """Corta la conexión Bluetooth del Wiimote (que entonces se apaga). True si algún adaptador lo hizo."""
+    numero = ctypes.c_uint64(int(direccion.replace(":", ""), 16))
+    devuelto = ctypes.c_uint32()
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    p = ctypes.c_void_p
+    kernel32.DeviceIoControl.restype = ctypes.c_int32
+    kernel32.DeviceIoControl.argtypes = [p, ctypes.c_uint32, p, ctypes.c_uint32, p, ctypes.c_uint32, p, p]
+    hecho = False
+    for radio, _ in radios(api):
+        if kernel32.DeviceIoControl(radio, IOCTL_BTH_DISCONNECT_DEVICE, ctypes.byref(numero), 8, None, 0,
+                                    ctypes.byref(devuelto), None):
+            hecho = True
+    return hecho
 
 
 # --- Leer el Wiimote ya emparejado, por HID (como Dolphin en IOWin.cpp) ---

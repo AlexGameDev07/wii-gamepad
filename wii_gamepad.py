@@ -1547,10 +1547,10 @@ class Player:
             if self.mouse_mode:
                 b.mouse.reset()
                 self.chords.reset()
-            if power_off(self.wiimote):
+            if self.power_off():
                 self.idle_off = True
             else:
-                print("No se pudo desconectar el Wiimote (¿falta bluetoothctl?)")
+                print("No se pudo desconectar el Wiimote" + self.POWER_OFF_HINT)
             self.last_input = now
         if self.battery and now - self.last_battery > BATTERY_CHECK:
             self.last_battery = now
@@ -1568,6 +1568,11 @@ class Player:
                 b.notify("battery", f"{self.label}: batería baja", f"Queda {level} %. Cambia las pilas pronto.",
                          urgency="critical" if min(low) == min(BATTERY_LOW) else "normal", player=self)
         return timeout
+
+    POWER_OFF_HINT = " (¿falta bluetoothctl?)"
+
+    def power_off(self):
+        return power_off(self.wiimote)
 
     def close(self, gone, wait=False):
         self.pad.reset()

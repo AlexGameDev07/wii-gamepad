@@ -65,7 +65,7 @@ class Motor:
         self.bridge = ww.BridgeWindows(pad, ww.MouseWindows(), self.config,
                                        rutas=lambda: wp.rutas_hid(hid, setupapi),
                                        abrir=lambda ruta: wp.abrir_wiimote(hid, kernel32, ruta),
-                                       esperar=ww.esperar_windows(kernel32))
+                                       esperar=ww.esperar_windows(kernel32), desconectar=ww.desconectar_ruta)
         try:
             api = wp.cargar_api()
             if next(wp.radios(api), None):
@@ -452,6 +452,24 @@ class App(QObject):
             self._guardar()
 
     rumble = Property(bool, _get_rumble, _set_rumble, notify=configChanged)
+
+    @Property("QVariantList", notify=configChanged)
+    def idleOptions(self):
+        opciones = dict(wg.IDLE_OPTIONS)
+        actual = self.cfg["idle_timeout_min"]
+        opciones.setdefault(actual, f"Tras {actual} min")  # puesto a mano en config.json
+        return [{"id": str(k), "label": v} for k, v in opciones.items()]
+
+    def _get_idle(self):
+        return str(self.cfg["idle_timeout_min"])
+
+    def _set_idle(self, value):
+        minutos = int(value)
+        if minutos != self.cfg["idle_timeout_min"]:
+            self.cfg["idle_timeout_min"] = minutos
+            self._guardar()
+
+    idleTimeout = Property(str, _get_idle, _set_idle, notify=configChanged)
 
     def _get_startup(self):
         return inicio_con_windows()

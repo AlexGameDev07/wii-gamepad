@@ -724,6 +724,30 @@ ApplicationWindow {
                             }
                             Toggle { checked: app.rumble; onToggled: app.rumble = checked }
                         }
+                        Rectangle { Layout.fillWidth: true; height: 1; color: t.border }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: "Apagar sin uso"; color: t.text }
+                                Sub { text: "Ahorra pilas; para volver a usarlo, pulsa 1+2."; Layout.fillWidth: true }
+                            }
+                            Combo {
+                                id: idleCombo
+                                Layout.preferredWidth: 200
+                                model: app.idleOptions
+                                textRole: "label"
+                                valueRole: "id"
+                                Component.onCompleted: currentIndex = indexOfValue(app.idleTimeout)
+                                onActivated: app.idleTimeout = currentValue
+                                Connections {
+                                    target: app
+                                    function onConfigChanged() { idleCombo.currentIndex = idleCombo.indexOfValue(app.idleTimeout) }
+                                }
+                            }
+                        }
                     }
                 }
 

@@ -245,6 +245,27 @@ class Puente(Base):
         self.assertEqual(self.bridge.players, {})
         self.assertEqual(self.gamepad.botones, set())  # el juego no se queda con A apretado
 
+    def test_apagado_por_inactividad(self):
+        apagados = []
+        self.bridge.desconectar = lambda ruta: apagados.append(ruta) or True
+        p = self.conectar()
+        self.assertEqual(self.bridge.idle_timeout, 600)  # 10 min, como en Linux
+        ahora = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.tick(ahora)
+            self.assertEqual(apagados, [])
+            p.last_input = ahora - 601
+            p.tick(ahora)
+        self.assertEqual((apagados, p.idle_off), ([RUTA], True))
+
+    def test_apagado_sin_bluetooth_no_falla(self):
+        p = self.conectar()
+        p.last_input = time.monotonic() - 601
+        with contextlib.redirect_stdout(io.StringIO()) as salida:
+            p.tick(time.monotonic())
+        self.assertFalse(p.idle_off)
+        self.assertNotIn("bluetoothctl", salida.getvalue())
+
     def test_pila(self):
         p = self.conectar()
         antes = len(self.mando.escritos)

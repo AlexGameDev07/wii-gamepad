@@ -491,6 +491,18 @@ class PlayerWindows(wg.Player):
     def speak(self, event):
         return False
 
+    POWER_OFF_HINT = ""
+
+    def power_off(self):
+        """Para el apagado por inactividad: corta el Bluetooth del Wiimote, que así se apaga."""
+        if not self.bridge.desconectar:
+            return False
+        try:
+            return self.bridge.desconectar(self.group)
+        except OSError as err:
+            print(f"[{self.label}] No se pudo apagar el Wiimote ({err})")
+            return False
+
     def attach_extras(self, first=False):
         pass
 
@@ -557,8 +569,9 @@ class PlayerWindows(wg.Player):
         self.wiimote.cerrar()
         if gone:
             print(f"[{self.label}] Wiimote desconectado")
+            apagado = f"Se apagó tras {self.bridge.idle_timeout // 60} min sin uso. " if self.idle_off else ""
             self.bridge.notify("disconnect", f"{self.label} desconectado",
-                               "Pulsa cualquier botón para volver a conectarlo.", wait=wait)
+                               apagado + "Pulsa 1+2 para volver a conectarlo.", wait=wait)
 
 
 # --- puente ---------------------------------------------------------------------------
@@ -569,17 +582,14 @@ class BridgeWindows(wg.Bridge):
     abrir(ruta) da un MandoHid o None; rutas() da las rutas HID presentes; esperar(objetos, s)
     espera a que llegue algo. Se pasan aparte para poder probarlo sin Windows."""
 
-    def __init__(self, pad, mouse, config_path, rutas, abrir, esperar, crear_pad=PadWindows):
+    def __init__(self, pad, mouse, config_path, rutas, abrir, esperar, crear_pad=PadWindows, desconectar=None):
         self.rutas, self.abrir, self.esperar, self.crear_pad = rutas, abrir, esperar, crear_pad
+        self.desconectar = desconectar  # desconectar(ruta) -> True si cortó el Bluetooth del Wiimote
         self.dormidos = {}  # ruta -> cuándo volver a probarla
         self.al_esperar = None  # se llama en cada vuelta (las teclas de la consola)
         self.salir = False
         super().__init__(pad, mouse, config_path)
         self.kb = TecladoWindows(mouse.tap, self.keyboard_shortcuts)
-
-    def reload(self):
-        super().reload()
-        self.idle_timeout = 0  # apagar el Wiimote desde Windows aún no está hecho
 
     def check_learning(self):
         pass  # el asistente es de la ventana, que aún no existe en Windows
@@ -674,6 +684,15 @@ class BridgeWindows(wg.Bridge):
                     timeout = min(timeout, self.kb.tick(now))
             # Despierta al menos cada 0,2 s para atender las teclas.
             self.esperar([p.wiimote.mando for p in self.players.values()], max(0.0, min(timeout, 0.2)))
+
+
+def desconectar_ruta(ruta):
+    """Apaga el Wiimote de una ruta HID cortándole el Bluetooth (para el apagado por inactividad)."""
+    direccion = wp.mac_de_ruta(ruta)
+    if not direccion:
+        print("No se pudo saber la dirección Bluetooth del Wiimote")
+        return False
+    return wp.desconectar(wp.cargar_api(), direccion)
 
 
 def esperar_windows(kernel32):
@@ -842,7 +861,7 @@ def main():
     bridge = BridgeWindows(pad, MouseWindows(), args.config,
                            rutas=lambda: wp.rutas_hid(hid, setupapi),
                            abrir=lambda ruta: wp.abrir_wiimote(hid, kernel32, ruta),
-                           esperar=esperar_windows(kernel32))
+                           esperar=esperar_windows(kernel32), desconectar=desconectar_ruta)
     combo = wg.MOUSE_COMBOS.get(cfg["mouse_combo"], wg.MOUSE_COMBOS["none"])[1]
     print(f"Configuración: {args.config}")
     if ruta_registro:
