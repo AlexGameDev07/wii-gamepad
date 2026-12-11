@@ -196,6 +196,19 @@ class Ventana(unittest.TestCase):
         self.app.setDevice("D8:6B:F7:EC:72:19", "", "")
         self.assertNotIn("D8:6B:F7:EC:72:19", self.guardado()["devices"])
 
+    def test_tutoriales(self):
+        intro = self.app.tourSteps("intro")
+        self.assertEqual([p["page"] for p in intro if p["page"] >= 0], [0, 1, 2, 3, 4])
+        self.assertTrue(self.app.tourPending("intro"))
+        self.app.tourDone("intro")
+        self.assertFalse(self.app.tourPending("intro"))
+        self.assertEqual(self.guardado()["ui"]["tours"], ["intro"])
+        texto = " ".join(p["text"] for p in self.app.tourSteps("mouse"))
+        self.assertIn("+ y −", texto)  # cómo salir, con la combinación que tenga
+        self.assertIn("teclado", texto)  # el 2 abre el teclado de entrada
+        self.app.tours_automaticos = False
+        self.assertFalse(self.app.tourPending("mouse"))
+
     def test_vibracion(self):
         self.app.rumble = False
         self.assertFalse(self.guardado()["rumble"])

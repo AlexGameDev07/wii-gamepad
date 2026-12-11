@@ -329,12 +329,12 @@ ApplicationWindow {
                         Label { text: "Versión " + app.version; font.pixelSize: 11; color: t.sub }
                     }
                 }
-                NavItem { text: "Mandos"; glyph: ""; index: 0 }
-                NavItem { text: "Perfiles"; glyph: ""; index: 1 }
-                NavItem { text: "Modo mouse"; glyph: ""; index: 2 }
-                NavItem { text: "Registro"; glyph: ""; index: 3 }
+                NavItem { id: nav0; text: "Mandos"; glyph: ""; index: 0 }
+                NavItem { id: nav1; text: "Perfiles"; glyph: ""; index: 1 }
+                NavItem { id: nav2; text: "Modo mouse"; glyph: ""; index: 2 }
+                NavItem { id: nav3; text: "Registro"; glyph: ""; index: 3 }
                 Item { Layout.fillHeight: true }
-                NavItem { text: "Ajustes"; glyph: ""; index: 4 }
+                NavItem { id: nav4; text: "Ajustes"; glyph: ""; index: 4 }
             }
         }
 
@@ -984,6 +984,11 @@ ApplicationWindow {
                         }
                         RowLayout {
                             spacing: 10
+                            SoftButton { text: "Ver el tutorial"; onClicked: tour.start("intro") }
+                            SoftButton { text: "Tutorial del modo mouse"; onClicked: tour.start("mouse") }
+                        }
+                        RowLayout {
+                            spacing: 10
                             SoftButton { text: "Página del proyecto"; onClicked: app.openUrl("https://github.com/AlexGameDev07/wii-gamepad") }
                             SoftButton { text: "Reportar un problema"; onClicked: app.openUrl("https://github.com/AlexGameDev07/wii-gamepad/issues") }
                         }
@@ -991,6 +996,230 @@ ApplicationWindow {
                 }
                 SoftButton { text: "Salir de Wii Gamepad"; glyph: ""; danger: true; onClicked: app.quit() }
                 Item { implicitHeight: 24 }
+            }
+        }
+    }
+
+    // --- tutorial: una burbuja que explica cada apartado y lo ilumina en la barra lateral ---
+    readonly property var navItems: [nav0, nav1, nav2, nav3, nav4]
+
+    onVisibleChanged: if (visible) Qt.callLater(tour.auto)
+    Connections {
+        target: app
+        function onPlayersChanged() { Qt.callLater(tour.auto) }
+    }
+
+    Item {
+        id: tour
+        anchors.fill: parent
+        z: 1000
+        visible: opacity > 0
+        opacity: active ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+
+        property bool active: false
+        property string name: ""
+        property var steps: []
+        property int index: 0
+        readonly property var step: steps.length ? steps[index] : null
+        readonly property Item target: step && step.page >= 0 ? win.navItems[step.page] : null
+        property rect spot: Qt.rect(0, 0, 0, 0)
+        readonly property bool last: index === steps.length - 1
+
+        function auto() {
+            if (active || !win.visible)
+                return
+            if (app.tourPending("intro"))
+                start("intro")
+            else if (app.players.some(p => p.mouse) && app.tourPending("mouse"))
+                start("mouse")
+        }
+        function start(n) {
+            name = n
+            steps = app.tourSteps(n)
+            index = 0
+            active = true
+            show()
+            forceActiveFocus()
+        }
+        function show() {
+            if (step && step.page >= 0)
+                win.page = step.page
+            spot = target ? target.mapToItem(tour, 0, 0, target.width, target.height) : Qt.rect(0, 0, 0, 0)
+            bounce.restart()
+        }
+        function go(d) {
+            if (index + d < 0)
+                return
+            if (index + d >= steps.length)
+                return finish()
+            index += d
+            show()
+        }
+        function finish() {
+            app.tourDone(name)
+            active = false
+            if (name === "intro")
+                win.page = 0
+        }
+        onWidthChanged: if (active) show()
+        onHeightChanged: if (active) show()
+
+        Keys.onEscapePressed: finish()
+        Keys.onRightPressed: go(1)
+        Keys.onLeftPressed: go(-1)
+        Keys.onReturnPressed: go(1)
+
+        // fondo oscuro que no deja tocar lo de atrás
+        Rectangle {
+            anchors.fill: parent
+            color: "#000000"
+            opacity: t.dark ? 0.55 : 0.42
+            MouseArea { anchors.fill: parent; hoverEnabled: true; onClicked: {} }
+        }
+
+        // el apartado del que se habla, iluminado encima del fondo
+        ShaderEffectSource {
+            visible: tour.target !== null
+            sourceItem: tour.target
+            x: tour.spot.x; y: tour.spot.y
+            width: tour.spot.width; height: tour.spot.height
+            live: true
+        }
+        Rectangle {
+            id: ring
+            visible: tour.target !== null
+            x: tour.spot.x - 4; y: tour.spot.y - 4
+            width: tour.spot.width + 8; height: tour.spot.height + 8
+            radius: 9
+            color: "transparent"
+            border.color: t.accent
+            border.width: 2
+            SequentialAnimation on opacity {
+                running: tour.active && ring.visible
+                loops: Animation.Infinite
+                NumberAnimation { to: 0.35; duration: 700; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+            }
+        }
+
+        // la tarjeta: junto al apartado o en el centro
+        Rectangle {
+            id: bubble
+            width: 390
+            height: bubbleCol.implicitHeight + 40
+            radius: 18
+            color: t.card
+            border.color: t.border
+            x: tour.target ? tour.spot.x + tour.spot.width + 26 : (tour.width - width) / 2
+            y: tour.target ? Math.max(16, Math.min(tour.height - height - 16, tour.spot.y + tour.spot.height / 2 - 52))
+                           : (tour.height - height) / 2
+            Behavior on x { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            Behavior on y { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+
+            // la flechita hacia el apartado
+            Rectangle {
+                visible: tour.target !== null
+                width: 16; height: 16
+                rotation: 45
+                color: t.card
+                border.color: t.border
+                x: -8
+                y: tour.spot.y + tour.spot.height / 2 - bubble.y - 8
+                z: -1
+            }
+
+            ColumnLayout {
+                id: bubbleCol
+                x: 20; y: 20
+                width: parent.width - 40
+                spacing: 12
+
+                RowLayout {
+                    spacing: 14
+                    Rectangle {
+                        id: blob
+                        width: 64; height: 64; radius: 32
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: Qt.lighter(t.accent, 1.35) }
+                            GradientStop { position: 1; color: t.accent }
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            text: tour.step ? tour.step.emoji : ""
+                            font.pixelSize: 32
+                            font.family: Qt.platform.os === "windows" ? "Segoe UI Emoji" : "Noto Color Emoji"
+                        }
+                        SequentialAnimation {
+                            id: bounce
+                            NumberAnimation { target: blob; property: "scale"; from: 0.6; to: 1.12; duration: 190; easing.type: Easing.OutQuad }
+                            NumberAnimation { target: blob; property: "scale"; to: 0.95; duration: 120 }
+                            NumberAnimation { target: blob; property: "scale"; to: 1; duration: 120 }
+                        }
+                        SequentialAnimation on rotation {
+                            running: tour.active
+                            loops: Animation.Infinite
+                            NumberAnimation { to: 6; duration: 900; easing.type: Easing.InOutSine }
+                            NumberAnimation { to: -6; duration: 900; easing.type: Easing.InOutSine }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            text: tour.name === "mouse" ? "Modo mouse · " + (tour.index + 1) + " de " + tour.steps.length
+                                                        : "Conoce Wii Gamepad · " + (tour.index + 1) + " de " + tour.steps.length
+                            color: t.accent
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: tour.step ? tour.step.title : ""
+                            color: t.text
+                            font.pixelSize: 19
+                            font.weight: Font.Bold
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: tour.step ? tour.step.text : ""
+                    color: t.sub
+                    wrapMode: Text.WordWrap
+                    lineHeight: 1.15
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    spacing: 6
+                    Repeater {
+                        model: tour.steps.length
+                        Rectangle {
+                            required property int index
+                            Layout.preferredWidth: index === tour.index ? 18 : 7
+                            Layout.preferredHeight: 7
+                            radius: 4
+                            color: index === tour.index ? t.accent : t.chip
+                            Behavior on Layout.preferredWidth { NumberAnimation { duration: 180 } }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        id: skip
+                        visible: !tour.last
+                        flat: true
+                        contentItem: Label { text: "Saltar"; color: skip.hovered ? t.text : t.sub }
+                        background: Item {}
+                        onClicked: tour.finish()
+                    }
+                    SoftButton { text: "Atrás"; visible: tour.index > 0; onClicked: tour.go(-1) }
+                    AccentButton {
+                        text: tour.last ? (tour.name === "mouse" ? "¡Entendido!" : "¡A jugar!") : "Siguiente"
+                        onClicked: tour.go(1)
+                    }
+                }
             }
         }
     }

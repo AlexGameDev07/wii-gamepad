@@ -168,6 +168,60 @@ class MotorDemo(Motor):
         pass
 
 
+# --- tutoriales ------------------------------------------------------------------------
+# Cada paso: emoji, título, texto y la página de la barra lateral que resalta (-1: ninguna).
+TOUR_INTRO = [
+    ("👋", "¡Hola! Esto es Wii Gamepad",
+     "Convierte tus Wiimotes en mandos de Xbox para cualquier juego de PC. Te muestro lo principal en "
+     "un minuto: puedes saltarlo cuando quieras.", -1),
+    ("🎮", "Mandos",
+     "Aquí aparece cada Wiimote conectado, con su batería y lo que tiene enchufado. Para conectar uno "
+     "nuevo, «Emparejar Wiimote» y el botón rojo SYNC. Con el lápiz le pones nombre y su propio perfil.", 0),
+    ("🎨", "Perfiles",
+     "Qué hace cada botón en los juegos. Toca un botón del dibujo para cambiarlo, o usa «Configurar "
+     "con tu mando» y aprieta los botones en tu Wiimote, como en Steam.", 1),
+    ("🖱️", "Modo mouse",
+     "Con + y − a la vez tu Wiimote se vuelve un mouse para moverte por Windows desde el sillón. Aquí "
+     "eliges qué hace cada botón y tus combinaciones.", 2),
+    ("📜", "Registro",
+     "Lo que va pasando: quién se conectó, avisos y errores. Si algo falla, cópialo y nos lo mandas.", 3),
+    ("⚙️", "Ajustes",
+     "Abrir con Windows, apagar los Wiimotes que no usas, los sonidos y las actualizaciones.", 4),
+    ("✨", "¡Listo para jugar!",
+     "Presiona 1+2 en tu Wiimote para conectarlo. Este tutorial vuelve cuando quieras desde Ajustes.", -1),
+]
+
+
+def tour_mouse(cfg, pad="nunchuk"):
+    """El tutorial del modo mouse con la configuración de ahora (botones con su nombre en el mando)."""
+    m = cfg["mouse"]
+    nombre = lambda src: wg.mouse_button_label(src, pad)  # noqa: E731
+    accion = lambda src: wg.MOUSE_ACTIONS.get(m["buttons"].get(src, "none"), ((), "nada"))[1].lower()  # noqa: E731
+    salir = wg.mouse_toggle_label(cfg["mouse_combo"], pad)
+    mueve = {"stick": "el stick del Nunchuk (o la cruceta si no lo tienes)", "dpad": "la cruceta",
+             "gyro": "la cruceta"}.get(m["move"], "el stick")
+    teclado = next((nombre(s) for s, a in m["buttons"].items() if a == "keyboard" and wg.mouse_pad_has(s, pad)),
+                   None)
+    pasos = [
+        ("🖱️", "¡Tu Wiimote ahora es un mouse!",
+         f"Entraste al modo mouse. Para volver a jugar: {salir.lower()}. El Wiimote vibra al cambiar.", -1),
+        ("👉", "Mover y hacer clic",
+         f"El puntero se mueve con {mueve}. {nombre('A')}: {accion('A')}. "
+         f"{nombre('B')}: {accion('B')}.", -1),
+    ]
+    if teclado:
+        pasos.append(("⌨️", "Escribir sin teclado",
+                      f"Con {teclado} aparece el teclado en pantalla: la cruceta o el stick eligen la tecla, "
+                      "A la escribe y B borra. Home te recuerda todos los atajos.", -1))
+    pasos.append(("🛠️", "A tu gusto",
+                  "En la página Modo mouse cambias lo que hace cada botón, la velocidad y tus combinaciones.", 2))
+    return pasos
+
+
+def pasos_qml(pasos):
+    return [{"emoji": e, "title": t, "text": x, "page": pg} for e, t, x, pg in pasos]
+
+
 # --- registro --------------------------------------------------------------------------
 
 class FlujoVentana:
@@ -260,6 +314,7 @@ class App(QObject):
 
     # --- tema
     forzar_oscuro = False  # --oscuro: para las capturas, donde no hay tema del sistema
+    tours_automaticos = True  # el tutorial al abrir por primera vez (no en las capturas)
 
     @Property(bool, notify=themeChanged)
     def dark(self):
@@ -338,6 +393,24 @@ class App(QObject):
 
     def _perfil(self):
         return self.cfg["profiles"][self._get_edit()]
+
+    # --- tutoriales: cfg["ui"]["tours"] guarda los ya vistos
+    @Slot(str, result="QVariantList")
+    def tourSteps(self, nombre):
+        if nombre == "mouse":
+            return pasos_qml(tour_mouse(self.cfg, self._mouse_pad))
+        return pasos_qml(TOUR_INTRO)
+
+    @Slot(str, result=bool)
+    def tourPending(self, nombre):
+        return self.tours_automaticos and nombre not in self.cfg["ui"].get("tours", [])
+
+    @Slot(str)
+    def tourDone(self, nombre):
+        vistos = self.cfg["ui"].setdefault("tours", [])
+        if nombre not in vistos:
+            vistos.append(nombre)
+            self._guardar()
 
     # --- cada Wiimote: su nombre y su perfil (cfg["devices"][MAC], como en Linux)
     @Slot(str, str, str)
@@ -900,6 +973,7 @@ def main(argv=None):
     backend = App(motor, args.config, ruta_registro)
     backend.archivo_registro = archivo
     backend.forzar_oscuro = args.oscuro
+    backend.tours_automaticos = not args.captura
     backend.capturar_consola()
     if ruta_registro:
         print(f"Registro: {ruta_registro}")
