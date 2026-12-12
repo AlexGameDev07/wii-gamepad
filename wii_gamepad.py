@@ -31,6 +31,7 @@ except ImportError:  # Windows: wii_windows.py pone el mando, el mouse y la lect
     from wii_ecodes import AbsInfo, e
 
 import wii_keyboard
+import wii_sober
 import wii_speaker
 
 WIIMOTE = "Nintendo Wii Remote"
@@ -1069,6 +1070,24 @@ def notify_desktop(summary, body="", urgency="normal", transient=True, wait=Fals
         pass
 
 
+def ask_desktop(summary, body, action):
+    """Notificación con un botón; True si lo pulsaron. Bloquea hasta que se cierre: llamarla
+    en un hilo. Si notify-send no admite botones (libnotify < 0.7.10), solo avisa."""
+    sender = shutil.which("notify-send")
+    if not sender:
+        return False
+    cmd = [sender, "-a", "Wii Gamepad", "-i", "wii-gamepad", "-u", "normal"]
+    try:
+        r = subprocess.run([*cmd, "-A", f"ok={action}", summary, body], capture_output=True, text=True)
+    except OSError:
+        return False
+    if r.returncode != 0 and not r.stdout:
+        notify_desktop(summary, body + " Hazlo desde la ventana de Wii Gamepad (campana de avisos).",
+                       transient=False)
+        return False
+    return r.stdout.strip() == "ok"
+
+
 def battery_path(dev_path=None):
     """Archivo de sysfs con la carga del Wiimote de ese dispositivo (o del primero que haya), o None."""
     base = (Path("/sys/class/input") / Path(dev_path).name / "device" / "device" / "power_supply"
@@ -1616,6 +1635,8 @@ class Bridge:
         self.focus_quiet = 0.0  # hasta cuándo no abrir solo el teclado en pantalla
         self.learning = False  # la ventana está detectando botones (ver LEARN)
         self.kb = wii_keyboard.Keyboard(mouse.tap, self.keyboard_shortcuts)
+        self.sober = wii_sober.Watcher()  # Roblox (Sober) con los mandos apagados
+        self.last_sober = -math.inf
         self.reload()
 
     def reload(self):
@@ -1643,6 +1664,29 @@ class Bridge:
         if not self.players:
             print(f"Perfil por defecto: {cfg['active']}")
         self.state_dirty = True
+
+    def check_sober(self, now):
+        """Si se abre Roblox (Sober) sin permiso de mandos, ofrece activarlo (cada 3 s)."""
+        if now - self.last_sober < 3:
+            return
+        self.last_sober = now
+        event = self.sober.check()
+        if event == "opened-off":
+            threading.Thread(target=self.offer_sober, daemon=True).start()
+        elif event == "closed-fixed":
+            notify_desktop("Roblox ya acepta el Wiimote", "Ábrelo de nuevo y juega.", transient=False)
+
+    def offer_sober(self):
+        if not ask_desktop("Roblox (Sober) no está usando el Wiimote",
+                           "Sober trae los mandos desactivados. Actívalos y reinicia Roblox.", "Activar mandos"):
+            return
+        if not wii_sober.enable():
+            notify_desktop("No se pudieron activar los mandos en Sober", str(wii_sober.CONFIG), transient=False)
+        elif wii_sober.running():
+            notify_desktop("Mandos activados en Sober", "Cierra Roblox y vuelve a abrirlo para usar el Wiimote.",
+                           transient=False)
+        else:
+            notify_desktop("Roblox ya acepta el Wiimote", "Ábrelo y juega.", transient=False)
 
     def check_learning(self):
         """¿Sigue abierto el asistente de la ventana? Si la ventana se cerró sin avisar, se acaba."""
@@ -1860,6 +1904,7 @@ class Bridge:
                 if self.config_changed():
                     self.reload()
                 self.scan()
+                self.check_sober(now)
                 seen = seen or bool(self.players)
                 if once and not self.players and (seen or now > deadline):
                     if not seen:
