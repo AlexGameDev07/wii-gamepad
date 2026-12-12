@@ -344,8 +344,10 @@ encendido hace que el Wiimote transmita sin parar y gaste más pila.
 
 ## Notas
 
-- **Roblox (Sober):** el instalador le da acceso a mandos (`flatpak override --device=input`).
-  Si lo instalas después, ejecuta de nuevo `./install.sh`.
+- **Roblox (Sober):** Sober trae los mandos desactivados (`allow_gamepad_permission`) y no ve el
+  Wiimote. El instalador los activa y le da acceso a mandos (`flatpak override --device=input`).
+  Si instalas Sober después, al abrir Roblox te sale una notificación con **Activar mandos**
+  (también en la campana de la ventana); luego reinicia Roblox.
 - **Mando no detectado en un juego de Steam:** en *Propiedades → Mando*, activa Steam Input.
 - **Inclinación:** si la cámara va al revés, activa «Invertir eje vertical» en el perfil.
 - **Ventana clásica:** `WII_GAMEPAD_TK=1 wii-gamepad-config` abre la ventana anterior (Tkinter),
@@ -360,6 +362,7 @@ en vivo, modo mouse, desconexiones, dos Wiimotes a la vez y el Classic). La segu
 ```sh
 python3 tests/test_bridge.py   # necesita haber ejecutado install.sh
 python3 tests/test_news.py     # novedades y avisos de la app
+python3 tests/test_sober.py    # activar los mandos en Roblox (Sober)
 tests/install-matrix.sh        # necesita podman o docker
 python3 docs/escena.py         # regenera el GIF y las capturas de este README
 ```

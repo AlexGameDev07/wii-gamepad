@@ -29,6 +29,7 @@ import wii_gamepad as wg  # noqa: E402
 import wii_mapper as wm  # noqa: E402
 import wii_news as wn  # noqa: E402
 import wii_pair  # noqa: E402
+import wii_sober  # noqa: E402
 import wii_update  # noqa: E402
 
 APP_ID = "io.github.alexgamedev07.WiiGamepad"
@@ -1465,6 +1466,8 @@ class Window(Adw.ApplicationWindow):
                                             tooltip_text="Avisos")
         header.pack_end(self.notice_button)
         self.refresh_notices()
+        # Roblox (Sober) pudo instalarse o cambiar su configuración con la ventana abierta
+        self.connect("notify::is-active", lambda w, _p: w.is_active() and w.refresh_notices())
 
         self.bridge_dot = Gtk.Label(label="●", css_classes=["bridge-dot"])
         self.bridge_label = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["caption"])
@@ -1641,15 +1644,41 @@ class Window(Adw.ApplicationWindow):
             self.notices.remove(child)
         unread = wn.unread_notices(self.store.cfg)
         info = getattr(self, "update_info", None)
-        self.notice_dot.set_visible(bool(unread) or info is not None)
+        sober = wii_sober.status() == wii_sober.OFF
+        self.notice_dot.set_visible(bool(unread) or info is not None or sober)
         if info:
             self.notices.append(self.update_row(info))
+            if unread or sober:
+                self.notices.append(Gtk.Separator())
+        if sober:
+            self.notices.append(self.sober_row())
             if unread:
                 self.notices.append(Gtk.Separator())
-        if not unread and not info:
+        if not unread and not info and not sober:
             self.notices.append(Gtk.Label(label="No hay avisos nuevos", css_classes=["dim-label"]))
         for notice in unread:
             self.notices.append(self.notice_row(notice))
+
+    def sober_row(self):
+        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        row.append(Gtk.Label(label="Roblox (Sober) no acepta mandos", xalign=0, css_classes=["heading"]))
+        row.append(Gtk.Label(label="Sober trae los mandos desactivados y no ve el Wiimote. "
+                                   "Actívalos y, si Roblox está abierto, reinícialo.",
+                             xalign=0, wrap=True, max_width_chars=36))
+        go = Gtk.Button(label="Activar mandos", css_classes=["suggested-action"], halign=Gtk.Align.END)
+
+        def activate(_b):
+            self.notice_button.popdown()
+            if not wii_sober.enable():
+                self.toast("No se pudo cambiar la configuración de Sober")
+            elif wii_sober.running():
+                self.toast("Listo: cierra Roblox y vuelve a abrirlo")
+            else:
+                self.toast("Listo: Roblox ya acepta el Wiimote")
+            self.refresh_notices()
+        go.connect("clicked", activate)
+        row.append(go)
+        return row
 
     def notice_row(self, notice):
         go = Gtk.Button(label=notice["action"], css_classes=["suggested-action"])
