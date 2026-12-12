@@ -7,10 +7,15 @@ Para una versión nueva: sube VERSION y agrega su entrada arriba en RELEASES. Pa
 agrega una entrada a NOTICES con un id que no se haya usado. target dice a dónde lleva «action»:
 "preferences:<página>" (general, alerts o experimental) o "mouse" (la página del modo mouse)."""
 
-VERSION = "1.6"
+VERSION = "1.7"
 
 # Cada página: (icono simbólico, título, texto)
 RELEASES = [
+    {"version": "1.7", "title": "Novedades de Wii Gamepad 1.7", "pages": [
+        ("wii-applications-games-symbolic", "Roblox ya mueve tu personaje",
+         "En Linux, Roblox (Sober) trae los mandos desactivados y no veía el Wiimote. Ahora se activan "
+         "al instalar o actualizar, y si se vuelven a apagar te avisa al abrir Roblox con un botón para arreglarlo."),
+    ]},
     {"version": "1.6", "title": "Novedades de Wii Gamepad 1.6", "pages": [
         ("wii-applications-games-symbolic", "Ahora también en Windows",
          "Wii Gamepad tiene versión para Windows (beta): empareja los Wiimotes sin ir a Bluetooth y los "
