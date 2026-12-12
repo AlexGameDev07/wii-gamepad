@@ -240,6 +240,13 @@ systemctl --user stop wii-gamepad
 sudo python3 wii_speaker_test.py
 ```
 
+## Roblox (Sober)
+
+Sober ships with controllers turned off (`allow_gamepad_permission`), so it ignores the Wiimote.
+The installer turns them on and gives Sober access to controllers (`flatpak override --device=input`).
+If you install Sober later, opening Roblox shows a notification with **Activar mandos** (also in
+the window's bell); then restart Roblox.
+
 ## Tests
 
 No Wiimote needed: they create a fake Wiimote, Nunchuk, Motion Plus and Classic Controller with
@@ -248,6 +255,7 @@ profiles, mouse mode, disconnects, two Wiimotes at once and the Classic). The se
 
 ```sh
 python3 tests/test_bridge.py   # requires having run install.sh
+python3 tests/test_sober.py    # turning on controllers in Roblox (Sober)
 tests/install-matrix.sh        # requires podman or docker
 python3 docs/escena.py         # regenerates the GIF and screenshots in this README
 ```
