@@ -1,6 +1,6 @@
 pkgbase = wii-gamepad
 	pkgdesc = Wii Remote + Nunchuk or Classic Controller as an Xbox 360 controller (rumble, gyro, per-game profiles, mouse mode)
-	pkgver = 1.6
+	pkgver = 1.7
 	pkgrel = 1
 	url = https://github.com/AlexGameDev07/wii-gamepad
 	install = wii-gamepad.install
@@ -20,7 +20,7 @@ pkgbase = wii-gamepad
 	optdepends = libnotify: desktop notifications (notify-send)
 	optdepends = pipewire: sounds (pw-play)
 	optdepends = libpulse: sounds (paplay)
-	source = wii-gamepad-1.6.tar.gz::https://github.com/AlexGameDev07/wii-gamepad/archive/refs/tags/v1.6.tar.gz
-	sha256sums = c940669435c57c95992db3dcc7eae41a2fb49da88fb826f315f47d09028c6f01
+	source = wii-gamepad-1.7.tar.gz::https://github.com/AlexGameDev07/wii-gamepad/archive/refs/tags/v1.7.tar.gz
+	sha256sums = 17170bebc0f228aa9faa4825016cdf67c8335cada43b150ce4cc1392c4590ed9
 
 pkgname = wii-gamepad
