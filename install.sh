@@ -215,7 +215,7 @@ fi
 info "Instalando el programa en $DATA_DIR"
 install -m 755 "$SRC_DIR/wii_gamepad.py" "$SRC_DIR/wii_gamepad_config.py" "$SRC_DIR/wii_gamepad_adw.py" \
     "$SRC_DIR/wii_gamepad_gui.py" "$SRC_DIR/wii_keyboard.py" "$SRC_DIR/wii_speaker.py" "$SRC_DIR/wii_news.py" \
-    "$SRC_DIR/wii_mapper.py" "$SRC_DIR/wii_layouts.py" "$SRC_DIR/wii_pair.py" "$SRC_DIR/wii_update.py" "$DATA_DIR/"
+    "$SRC_DIR/wii_mapper.py" "$SRC_DIR/wii_layouts.py" "$SRC_DIR/wii_pair.py" "$SRC_DIR/wii_update.py" "$SRC_DIR/wii_sober.py" "$DATA_DIR/"
 install -D -m 644 "$SRC_DIR/$APP.svg" "$ICON_FILE"
 install -m 644 "$SRC_DIR/$APP.svg" "$DATA_DIR/"  # icono de la ventana
 rm -rf "$DATA_DIR/sonidos"  # los incluidos se reemplazan; los del usuario están en ~/.config
@@ -288,6 +288,9 @@ fi
 if command -v flatpak >/dev/null && flatpak info org.vinegarhq.Sober >/dev/null 2>&1; then
     info "Dando acceso a mandos a Sober (Roblox)"
     flatpak override --user --device=input org.vinegarhq.Sober || true
+    # Sober además trae apagada su propia opción de mandos (allow_gamepad_permission).
+    # Si Sober aún no se ha abierto, el puente avisa la primera vez que se abra.
+    "$PYTHON" "$DATA_DIR/wii_sober.py" --enable || true
 fi
 
 echo
