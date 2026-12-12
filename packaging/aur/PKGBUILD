@@ -1,6 +1,6 @@
 # Maintainer: AlexDev07 <alekeymurcia at gmail dot com>
 pkgname=wii-gamepad
-pkgver=1.7
+pkgver=1.7.1
 pkgrel=1
 pkgdesc="Wii Remote + Nunchuk or Classic Controller as an Xbox 360 controller (rumble, gyro, per-game profiles, mouse mode)"
 arch=('any')
@@ -15,7 +15,7 @@ optdepends=('at-spi2-core: on-screen keyboard opens by itself in text fields'
             'libpulse: sounds (paplay)')
 install=wii-gamepad.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('17170bebc0f228aa9faa4825016cdf67c8335cada43b150ce4cc1392c4590ed9')
+sha256sums=('de3c15ea40e5b5a1361de755ed6125d094e7c04fd32c9201f15539988c419aca')
 
 package() {
     cd "$pkgname-$pkgver"
