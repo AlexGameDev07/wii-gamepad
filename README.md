@@ -218,6 +218,25 @@ y vuelve a ser mando de juego (vibra y suena al cambiar). Siempre arranca en mod
 | Cruceta ← → | Atrás / Adelante (Alt+← / Alt+→) |
 | 1 / 2 / Home | Esc / Teclado en pantalla / Super |
 
+### Apuntar con el Motion Plus (Linux)
+
+Con Motion Plus, el puntero puede ir **a donde apuntas**, como en la Wii, sin sensor bar.
+En la página **Modo mouse → Apuntar con el Motion Plus**, elige la pantalla y presiona
+**Calibrar**. Antes, colócate a la distancia a la que vas a jugar y no te acerques ni te alejes
+hasta que termine. El asistente se maneja sin botones: deja el Wiimote quieto en la mesa,
+aléjate, muévelo de izquierda a derecha y de arriba a abajo (así detecta los ejes de tu Wiimote)
+y apunta a cuatro dianas; cada medida se toma sola al quedarte quieto. La calibración se guarda
+para ese Wiimote.
+
+Luego, en modo mouse, **1 + 2** alterna entre apuntar y mover el puntero con el stick o la
+cruceta. Si se corre, apunta al centro de la pantalla y presiona **B + Cruceta ↓**. En
+**Al apuntar** hay tres opciones: **Puntero grande** (agranda el cursor mientras apuntas, en
+GNOME), **Clic firme** (el clic cae donde apuntabas justo antes de apretar el botón) y
+**Estabilidad** (qué tan fácil se queda quieto el puntero sobre algo).
+
+El giroscopio solo mide giros: el puntero sigue a tu muñeca, no al brazo. Si te cambias de
+lugar, recentra. Por ahora no está en Windows.
+
 ### Combinaciones
 
 Con el Nunchuk puesto, mantén C o Z y pulsa otro botón:
@@ -287,7 +306,8 @@ Si cambias de perfil aquí con un layout de Steam puesto, ese layout queda descu
 Si tu Wiimote tiene Motion Plus (los modelos «-TR» lo traen integrado), puede mover la
 cámara. Se activa en la sección «Giroscopio» del perfil y viene puesto en el stick derecho en los
 perfiles Recomendado y Roblox. Se calibra solo cada vez que el Wiimote queda quieto un
-segundo. Hay dos modos:
+segundo. Si calibraste el puntero para apuntar (ver Modo mouse), usa los ejes que detectó en tu
+Wiimote; si no, los de un Wiimote «-TR». Hay dos modos:
 
 - **Velocidad:** girar el Wiimote gira la cámara; si dejas de girarlo, se detiene.
 - **Apuntar (estilo Wii):** apuntar a un lado hace que la cámara siga girando hacia ese
@@ -363,6 +383,7 @@ en vivo, modo mouse, desconexiones, dos Wiimotes a la vez y el Classic). La segu
 python3 tests/test_bridge.py   # necesita haber ejecutado install.sh
 python3 tests/test_news.py     # novedades y avisos de la app
 python3 tests/test_sober.py    # activar los mandos en Roblox (Sober)
+python3 tests/test_pointer.py  # el puntero para apuntar con el Motion Plus
 tests/install-matrix.sh        # necesita podman o docker
 python3 docs/escena.py         # regenera el GIF y las capturas de este README
 ```
