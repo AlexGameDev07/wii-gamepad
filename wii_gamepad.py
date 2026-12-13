@@ -55,6 +55,9 @@ LEARN = STATE.parent / "learn.json"
 LEARN_LOG = STATE.parent / "learned.jsonl"
 # La ventana calibra el puntero «apuntar»: mientras exista (con su pid vivo) el puente suelta el Motion Plus.
 AIM_CALIBRATING = STATE.parent / "aim-calibrating.json"
+# Tamaño del cursor de antes de agrandarlo al apuntar, para devolverlo (aunque el puente se cierre de golpe)
+CURSOR_SAVED = STATE.parent / "cursor-size.json"
+AIM_CURSOR_SIZES = {32: "Grande", 48: "Más grande", 64: "Enorme", 96: "Gigante"}
 
 # Botones de origen: id -> (código evdev, etiqueta)
 SOURCES = {
@@ -191,6 +194,8 @@ COMBO_SIZES = range(2, 5)
 # + y − quedan en "Nada": son la combinación para salir y, si no, cada cambio de modo tocaría el volumen.
 MOUSE_DEFAULTS = {"move": "stick", "speed": 1.0, "invert_gyro_x": False, "invert_gyro_y": False,
                   "auto_keyboard": True,  # mostrar el teclado en pantalla al entrar a un campo de texto
+                  # apuntar con el Motion Plus
+                  "aim_big_cursor": True, "aim_cursor_size": 48, "aim_click_lock": True, "aim_stability": 1.0,
                   "buttons": {"A": "left", "B": "backspace", "Z": "right", "C": "enter",
                               "Up": "wheel_up", "Down": "wheel_down", "Left": "nav_back", "Right": "nav_fwd",
                               "1": "esc", "2": "keyboard", "Home": "super", "+": "none", "-": "none"},
@@ -1005,6 +1010,33 @@ def group_of(dev_path):
         return "phys:" + (sysfs(dev_path, "phys") or "").strip()
 
 
+def cursor_size(size):
+    """Agranda el cursor del escritorio (GNOME) o, con None, devuelve el tamaño de antes."""
+    gs = shutil.which("gsettings")
+    if WINDOWS or not gs:
+        return
+    key = ["org.gnome.desktop.interface", "cursor-size"]
+    try:
+        saved = json.loads(CURSOR_SAVED.read_text())["size"]
+    except (OSError, ValueError, KeyError, TypeError):
+        saved = None
+    try:
+        if size is None:
+            if saved is not None:
+                subprocess.run([gs, "set", *key, str(saved)], timeout=3, check=False)
+                CURSOR_SAVED.unlink(missing_ok=True)
+            return
+        if saved is None:
+            now = subprocess.run([gs, "get", *key], capture_output=True, text=True, timeout=3).stdout.strip()
+            if not now.isdigit():
+                return
+            CURSOR_SAVED.parent.mkdir(parents=True, exist_ok=True)
+            CURSOR_SAVED.write_text(json.dumps({"size": int(now)}))
+        subprocess.run([gs, "set", *key, str(size)], timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def device_id(dev_path):
     """Identificador estable de un Wiimote: su MAC (o el phys de uno falso)."""
     uevent = sysfs(dev_path, "device/uevent") or ""  # dispositivo HID padre
@@ -1484,7 +1516,17 @@ class Player:
             if on:
                 b.kb.hide() if b.kb.visible else b.show_keyboard()
         elif not (src in ("Up", "Down", "Left", "Right") and self.dpad_moves()):
+            if action in ("left", "right", "middle"):
+                self.aim_click()
             b.mouse.press(action, src, on)
+
+    def aim_click(self):
+        """«Clic firme»: antes del clic, el puntero vuelve a donde apuntabas justo antes de apretar."""
+        ptr = self.aim_ptr
+        if ptr and self.bridge.mouse_cfg["aim_click_lock"] and ptr.engine.bias is not None:
+            pos = ptr.hold(time.time())  # los eventos de evdev llevan la hora del reloj normal
+            if pos:
+                self.bridge.mouse.absolute(*ptr.desktop(*pos))
 
     def release_switch(self):
         if self.bridge.mouse.switch_mods:
@@ -1605,12 +1647,14 @@ class Player:
     def set_aim_pointer(self):
         """Crea o quita el puntero según el modo y la calibración guardada (p. ej. al recalibrar)."""
         calib = self.aim_calibration() if self.aim and self.mouse_mode and not self.bridge.aim_calibrating else None
+        stability = self.bridge.mouse_cfg["aim_stability"]
         if calib is None:
             self.aim_ptr = None
-        elif self.aim_ptr is None or self.aim_ptr.calib_source != calib:
-            self.aim_ptr = wii_pointer.Pointer(calib)
-            self.aim_ptr.calib_source = calib
+        elif self.aim_ptr is None or self.aim_ptr.calib_source != (calib, stability):
+            self.aim_ptr = wii_pointer.Pointer(calib, stability)
+            self.aim_ptr.calib_source = (calib, stability)
         self.mp_raw = {}
+        self.bridge.update_cursor()
 
     def aim_sample(self, t):
         ptr = self.aim_ptr
@@ -1736,6 +1780,8 @@ class Bridge:
         self.focus_quiet = 0.0  # hasta cuándo no abrir solo el teclado en pantalla
         self.learning = False  # la ventana está detectando botones (ver LEARN)
         self.aim_calibrating = False  # la ventana está calibrando el puntero (ver AIM_CALIBRATING)
+        self.cursor_now = "?"
+        cursor_size(None)  # si el puente se cerró de golpe apuntando, el cursor vuelve a su tamaño
         self.kb = wii_keyboard.Keyboard(mouse.tap, self.keyboard_shortcuts)
         self.sober = wii_sober.Watcher()  # Roblox (Sober) con los mandos apagados
         self.last_sober = -math.inf
@@ -1790,6 +1836,15 @@ class Bridge:
                            transient=False)
         else:
             notify_desktop("Roblox ya acepta el Wiimote", "Ábrelo y juega.", transient=False)
+
+    def update_cursor(self):
+        """Puntero grande mientras alguien apunta (opción del modo mouse)."""
+        m = self.mouse_cfg
+        aiming = any(p.aim_ptr for p in getattr(self, "players", {}).values())
+        size = m["aim_cursor_size"] if aiming and m["aim_big_cursor"] else None
+        if size != self.cursor_now:
+            self.cursor_now = size
+            cursor_size(size)
 
     def check_aim_calibrating(self):
         """¿La ventana está calibrando el puntero? Entonces se le deja el Motion Plus."""
@@ -1904,6 +1959,7 @@ class Bridge:
 
     def remove(self, player, gone):
         del self.players[player.group]
+        self.update_cursor()
         if self.mouse_owner is player:
             self.mouse_owner = None
             self.mouse.reset()
@@ -2071,6 +2127,7 @@ class Bridge:
         for pad in self.pads.values():
             pad.close()
         self.mouse.close()
+        cursor_size(None)
         STATE.unlink(missing_ok=True)
 
 

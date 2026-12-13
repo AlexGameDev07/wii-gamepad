@@ -34,6 +34,8 @@ BIAS_LAMBDA = 1.5    # 1/s: qué tan rápido se aprende el sesgo estando congela
 REST_WINDOW = 100
 REST_RANGE = 450     # unidades: en reposo varía ~300-370
 REST_MAX_JUMP = 300   # unidades (1.6 °/s): un reposo nuevo tan lejos del sesgo es un giro lento y parejo, no reposo
+CLICK_REWIND = 0.10  # s: «clic firme» lleva el puntero a donde estaba este tiempo antes de apretar
+CLICK_HOLD = 0.25    # s: y lo deja quieto este tiempo (apretar el botón mueve el Wiimote)
 MAX_DT = 0.2         # s: lecturas más separadas que esto no se suman (se cortó el Bluetooth)
 
 # Calibración
@@ -87,12 +89,14 @@ class OneEuro2D:
 class Engine:
     """Ángulos (yaw, pitch) en grados a partir de las lecturas crudas (rx, ry, rz)."""
 
-    def __init__(self, axes=(0, 2), bias=None, trusted=True):
+    def __init__(self, axes=(0, 2), bias=None, trusted=True, stability=1.0):
         """bias: lectura en reposo. trusted=False (p. ej. la guardada hace días): el primer reposo
         de verdad la reemplaza aunque haya cambiado mucho."""
         self.axes = tuple(axes)
         self.bias = list(bias) if bias else None
         self.trusted = trusted and self.bias is not None
+        # estabilidad: más alta = el puntero se queda quieto aunque la mano tiemble más
+        self.enter, self.exit = FREEZE_ENTER * stability, FREEZE_EXIT * stability
         self.yaw = self.pitch = 0.0
         self.frozen = False
         self.speed = 0.0  # °/s, suavizada
@@ -130,23 +134,23 @@ class Engine:
         speed = math.hypot(wy, wp)
         self.speed += _alpha(RATE_CUTOFF, dt) * (speed - self.speed)
         if self.frozen:
-            if speed > FREEZE_ENTER:
+            if speed > self.enter:
                 self.escape += speed * dt
                 self.pending[0] += wy * dt
                 self.pending[1] += wp * dt
-            if self.speed > FREEZE_EXIT or self.escape > FREEZE_ESCAPE:
+            if self.speed > self.exit or self.escape > FREEZE_ESCAPE:
                 # se suelta: el giro del arranque también cuenta, así el puntero no se queda atrás
                 self.frozen, self.still_since = False, None
                 self.yaw += self.pending[0]
                 self.pitch += self.pending[1]
                 return speed  # esta lectura ya va en lo pendiente
-            elif speed <= FREEZE_ENTER:  # congelado y quieto: lo que marque es sesgo
+            elif speed <= self.enter:  # congelado y quieto: lo que marque es sesgo
                 k = _alpha(BIAS_LAMBDA / (2 * math.pi), dt)
                 for j in self.axes:
                     self.bias[j] += k * (raw[j] - self.bias[j])
             if self.frozen:
                 return speed
-        if self.speed < FREEZE_ENTER:
+        if self.speed < self.enter:
             self.still_since = self.still_since if self.still_since is not None else t
             if t - self.still_since >= FREEZE_DWELL:
                 self.frozen, self.escape, self.pending = True, 0.0, [0.0, 0.0]
@@ -213,9 +217,11 @@ def fit(angles, targets):
 class Pointer:
     """Engine + calibración: dónde va el puntero en la pantalla calibrada (px, sin recortar)."""
 
-    def __init__(self, calib):
+    def __init__(self, calib, stability=1.0):
         """calib: {"axes": [yaw, pitch], "bias": [3], "matrix": [[3], [3]], "screen": {...}}"""
-        self.engine = Engine(calib["axes"], calib.get("bias"), trusted=False)
+        self.engine = Engine(calib["axes"], calib.get("bias"), trusted=False, stability=stability)
+        self.trail = []  # [(t, x, y)] de las posiciones recientes, para «clic firme»
+        self.held, self.hold_until = None, -math.inf
         self.matrix = [list(r) for r in calib["matrix"]]
         self.screen = dict(calib["screen"])
         self.filter = OneEuro2D()
@@ -231,7 +237,21 @@ class Pointer:
     def position(self, t):
         """(x, y) filtrado en px de la pantalla calibrada."""
         self.raw = self._map(self.engine.yaw, self.engine.pitch)
-        return self.filter(*self.raw, t)
+        x, y = self.filter(*self.raw, t)
+        self.trail = [p for p in self.trail if t - p[0] < 2 * CLICK_REWIND] + [(t, x, y)]
+        return self.held if t < self.hold_until else (x, y)
+
+    def hold(self, t):
+        """Al apretar o soltar un botón: el puntero vuelve a donde estaba justo antes y se queda
+        quieto un momento, así el movimiento de apretar no lo saca del objetivo."""
+        if t >= self.hold_until or self.held is None:
+            before = [p for p in self.trail if p[0] <= t - CLICK_REWIND]
+            p = before[-1] if before else (self.trail[0] if self.trail else None)
+            if p is None:
+                return None
+            self.held = (p[1], p[2])
+        self.hold_until = t + CLICK_HOLD
+        return self.held
 
     def recenter(self):
         """Apuntando al centro de la pantalla: el puntero vuelve ahí."""

@@ -158,6 +158,24 @@ class Calibracion(unittest.TestCase):
         self.assertEqual(p.desktop(5000, -40), (1919 / 3286, 0.0))  # recortado a su monitor
         self.assertTrue(wp.valid(p.calibration()))
 
+    def test_clic_firme(self):
+        ang = [(14 * (x - 0.2) / 0.6, -8 * (y - 0.2) / 0.6) for x, y in wp.TARGETS]
+        p = wp.Pointer({"axes": [0, 2], "bias": list(BIAS), "matrix": wp.fit(ang, self.dianas()), "screen": SCREEN})
+        t = 0.0
+        for _ in range(100):  # quieto apuntando a un sitio
+            t += DT
+            before = p.position(t)
+        p.engine.yaw += 1.0  # al apretar el botón el Wiimote se mueve 1° (~137 px)
+        held = p.hold(t + DT)
+        self.assertLess(math.dist(held, before), 2)
+        self.assertEqual(p.position(t + 2 * DT), held)  # se queda ahí un momento
+        self.assertNotEqual(p.position(t + 1.0), held)  # y después sigue al Wiimote
+
+    def test_estabilidad(self):
+        e = wp.Engine((0, 2), BIAS, stability=2.5)
+        lecturas(e, 1.0, dps=(2.0, 0.0), ruido=20)  # una mano que tiembla a 2 °/s
+        self.assertTrue(e.frozen)
+
     def test_valid(self):
         self.assertFalse(wp.valid({}))
         self.assertFalse(wp.valid({"axes": [0, 0], "matrix": [[1, 0, 0], [0, 1, 0]], "screen": SCREEN}))
