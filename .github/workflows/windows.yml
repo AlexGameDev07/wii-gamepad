@@ -5,7 +5,7 @@ name: Windows
 
 on:
   push:
-    branches: [feature/windows-pair, develop]
+    branches: [feature/windows-pair, feature/apuntar-windows, develop]
   release:
     types: [published]
   workflow_dispatch:
@@ -35,6 +35,7 @@ jobs:
           python tests/test_windows_pair.py
           python tests/test_windows_bridge.py
           python tests/test_windows_gui.py
+          python tests/test_windows_motionplus.py
 
       - name: Versión y rutas
         id: info
@@ -94,6 +95,10 @@ jobs:
       - name: Versión portátil (zip)
         run: |
           Copy-Item packaging\windows\TERCEROS.txt dist\WiiGamepad\
+          # En las de prueba, un doble clic abre la prueba del Motion Plus
+          if ("${{ github.event_name }}" -ne "release") {
+            Set-Content -Encoding ascii dist\WiiGamepad\Probar-Motion-Plus.bat '@start "" "%~dp0WiiGamepad.exe" --motionplus'
+          }
           Compress-Archive -Path dist\WiiGamepad -DestinationPath "dist\WiiGamepad-${{ steps.info.outputs.version }}-portatil.zip"
 
       - uses: actions/upload-artifact@v4

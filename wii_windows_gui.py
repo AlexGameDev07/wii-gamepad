@@ -1050,6 +1050,10 @@ def main(argv=None):
     if "--teclado" in (sys.argv[1:] if argv is None else argv):  # la ventana del teclado (WiiGamepad.exe)
         import wii_windows_teclado
         return wii_windows_teclado.main([])
+    if "--motionplus" in (sys.argv[1:] if argv is None else argv):  # prueba del Motion Plus (en pruebas)
+        import wii_windows_motionplus_gui
+        return wii_windows_motionplus_gui.main([a for a in (sys.argv[1:] if argv is None else argv)
+                                                 if a != "--motionplus"])
     parser = argparse.ArgumentParser(description="Wii Gamepad para Windows (ventana)")
     parser.add_argument("--config", type=Path, default=wg.CONFIG, help=argparse.SUPPRESS)
     parser.add_argument("--minimizado", action="store_true", help="arrancar en la bandeja del sistema")
