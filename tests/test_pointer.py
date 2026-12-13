@@ -206,5 +206,18 @@ class Puente(unittest.TestCase):
         self.assertGreater(player.last_input, 0)  # girar cuenta como usar el Wiimote
 
 
+    def test_ejes_del_giroscopio_viejo(self):
+        from types import SimpleNamespace
+        from evdev import ecodes as e
+        import wii_gamepad as wg
+        # la calibración de un Wiimote con el accesorio Motion Plus: izq/der = RX (al revés), arriba/abajo = RZ
+        calib = {"axes": [0, 2], "bias": [0.0, 0.0, 0.0], "matrix": [[-67.1, 4.7, 1201.2], [-2.4, 65.8, -615.0]],
+                 "screen": SCREEN}
+        player = SimpleNamespace(aim_calibration=lambda: calib)
+        self.assertEqual(wg.Player.gyro_axes_map(player), {e.ABS_RX: (0, True), e.ABS_RZ: (1, False)})
+        player = SimpleNamespace(aim_calibration=lambda: None)  # sin calibrar: lo de siempre (un -TR)
+        self.assertEqual(wg.Player.gyro_axes_map(player), wg.GYRO_AXES)
+
+
 if __name__ == "__main__":
     unittest.main()

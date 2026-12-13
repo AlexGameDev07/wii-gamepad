@@ -246,6 +246,7 @@ def quiet_config(tmp, **extra):
     cfg["notifications"] = {k: False for k in cfg["notifications"]}
     cfg["mouse"]["auto_keyboard"] = False  # que no aparezca el teclado en el escritorio
     cfg["idle_timeout_min"] = 0
+    cfg["ui"]["tours"] = ["intro", "mouse"]  # sin el aviso del tutorial del modo mouse
     cfg_path.write_text(json.dumps(cfg | extra))
     return cfg_path
 

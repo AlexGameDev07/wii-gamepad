@@ -191,6 +191,24 @@ controller. A switch at the top picks Wiimote alone, Wiimote + Nunchuk or Classi
 follows what's plugged in), and every button and combination is named as on that controller: on the
 Classic, left click is its b button, not B.
 
+### Aiming with the Motion Plus (Linux)
+
+With a Motion Plus, the pointer can go **where you point**, like on the Wii, without a sensor
+bar. On the **Modo mouse → Apuntar con el Motion Plus** page, pick the screen and press
+**Calibrar**. First stand or sit at the distance you will play from, and don't move closer or
+farther until it ends. The assistant needs no buttons: leave the Wiimote still on the table, step
+back, move it left-right and up-down (that's how it finds your Wiimote's axes) and point at four
+targets; each one is taken when you hold still. The calibration is saved for that Wiimote.
+
+Then, in mouse mode, **1 + 2** toggles between aiming and moving the pointer with the stick or
+D-pad. If it drifts, point at the center of the screen and press **B + D-pad ↓**. **Al apuntar**
+has three options: a **bigger pointer** while aiming (GNOME), **Clic firme** (the click lands where
+you were pointing right before pressing the button) and **Estabilidad** (how easily the pointer
+holds still over something).
+
+The gyro only measures rotation: the pointer follows your wrist, not your arm. If you change
+seats, recenter. Not on Windows yet.
+
 ### On-screen keyboard
 
 ![On-screen keyboard](docs/teclado.png)
@@ -213,7 +231,8 @@ Steam, or keep Steam's default layout and use this app's profiles.
 
 - **Gyro (Motion Plus):** turning the Wiimote moves the camera. In "Aim" mode, pointing to a side
   keeps the camera turning; press **B + D-pad ↓** to recenter. It recalibrates by itself every
-  time the Wiimote rests still for a second.
+  time the Wiimote rests still for a second. If you calibrated the aiming pointer, it uses the axes
+  found on your Wiimote; otherwise those of a "-TR" Wiimote.
 - **Rumble:** games that rumble an Xbox controller rumble the Wiimote too (its motor is on/off
   only, so soft rumble feels choppy).
 - **Alerts:** a sound plays on the PC on connect, disconnect, low battery, recenter, Nunchuk and
@@ -256,6 +275,7 @@ profiles, mouse mode, disconnects, two Wiimotes at once and the Classic). The se
 ```sh
 python3 tests/test_bridge.py   # requires having run install.sh
 python3 tests/test_sober.py    # turning on controllers in Roblox (Sober)
+python3 tests/test_pointer.py  # the Motion Plus aiming pointer
 tests/install-matrix.sh        # requires podman or docker
 python3 docs/escena.py         # regenerates the GIF and screenshots in this README
 ```
