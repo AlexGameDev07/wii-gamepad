@@ -615,6 +615,81 @@ def test_classic(tmp):
         b.stop()
 
 
+# Calibración de prueba: 100 px por grado, pantalla de 2000x1000 que es todo el escritorio
+AIM_CALIB = {"axes": [0, 2], "bias": [0.0, 0.0, 0.0], "matrix": [[100.0, 0.0, 1000.0], [0.0, -100.0, 500.0]],
+             "screen": {"connector": "TEST", "x": 0, "y": 0, "w": 2000, "h": 1000, "desk_w": 2000, "desk_h": 1000}}
+
+
+def test_aim(tmp):
+    """Modo mouse «apuntar»: 1+2 alterna, el Motion Plus mueve el puntero absoluto y B+↓ recentra."""
+    print("Apuntar con el Motion Plus")
+    cfg_path = quiet_config(tmp, devices={"fake-wiimote-1": {"aim": AIM_CALIB}})
+    fake = FakeWiimote()
+    b = BridgeProcess(tmp, cfg_path)
+    stop = threading.Event()
+    rate = [0, 0]  # giro (rx, rz) en unidades que manda el Motion Plus falso
+
+    def motionplus():
+        i = 0
+        while not stop.is_set():
+            i += 1
+            noise = (i % 2) * 20
+            fake.motionplus.write(e.EV_ABS, e.ABS_RX, rate[0] + noise)
+            fake.motionplus.write(e.EV_ABS, e.ABS_RY, noise)
+            fake.motionplus.write(e.EV_ABS, e.ABS_RZ, rate[1] + noise)
+            fake.motionplus.syn()
+            time.sleep(0.01)
+
+    absdev = None
+    try:
+        pad = wait_device(wg.PAD_NAME)
+        if pad:
+            pad.grab()
+        check("detecta el Wiimote", b.wait_output("Wiimote conectado"), "".join(b.out))
+        fake.combo("+", "-")
+        check("entra al modo mouse", b.wait_output("Modo mouse"))
+        fake.combo("1", "2")
+        check("1+2 -> apuntar", b.wait_output("Modo mouse: apuntar con el Wiimote"), "".join(b.out[-5:]))
+        threading.Thread(target=motionplus, daemon=True).start()
+        time.sleep(1.5)  # reposo: se congela
+        rate[0] = 1850  # 10 °/s hacia un lado
+        name = wg.MOUSE_NAME + " (apuntar)"
+        end = time.monotonic() + 5
+        while time.monotonic() < end and f'Name="{name}"' not in Path("/proc/bus/input/devices").read_text():
+            time.sleep(0.1)
+        check("crea el puntero absoluto", f'Name="{name}"' in Path("/proc/bus/input/devices").read_text())
+        # Como el mouse virtual, solo lo puede leer root (o el grupo input): sin eso no se mira a dónde va.
+        absdev = wg.find(name)
+        if absdev is None:
+            print("  (sin permiso para leer el puntero: no se comprueba a dónde apunta)")
+            fake.combo("1", "2")
+            check("1+2 otra vez -> vuelve al stick", b.wait_output("Modo mouse: puntero con"))
+            return
+        absdev.grab()  # que no mueva el puntero del escritorio
+        time.sleep(1.0)
+        rate[0] = 0
+        time.sleep(0.8)
+        x = absdev.absinfo(e.ABS_X).value / wg.Mouse.ABS_RANGE * 2000
+        check("girar 1 s a 10 °/s mueve el puntero ~1000 px", 1700 < x <= 2000, f"x = {x:.0f}")
+        fake.combo("B", "Down")
+        time.sleep(0.5)
+        x = absdev.absinfo(e.ABS_X).value / wg.Mouse.ABS_RANGE * 2000
+        y = absdev.absinfo(e.ABS_Y).value / wg.Mouse.ABS_RANGE * 1000
+        check("B+↓ recentra en el centro", abs(x - 1000) < 30 and abs(y - 500) < 30, f"({x:.0f}, {y:.0f})")
+        fake.combo("1", "2")
+        check("1+2 otra vez -> vuelve al stick", b.wait_output("Modo mouse: puntero con"))
+    finally:
+        stop.set()
+        time.sleep(0.05)
+        fake.close()
+        if absdev:
+            try:
+                absdev.close()
+            except OSError:
+                pass
+        b.stop()
+
+
 def main():
     if not os.access("/dev/uinput", os.W_OK):
         raise SystemExit("Sin acceso a /dev/uinput: ejecuta install.sh primero.")
@@ -626,6 +701,7 @@ def main():
             test_bridge(Path(tmp))
             test_players(Path(tmp))
             test_classic(Path(tmp))
+            test_aim(Path(tmp))
     finally:
         if blocked:
             unblock_service()
