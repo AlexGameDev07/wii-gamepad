@@ -31,6 +31,7 @@ except ImportError:  # Windows: wii_windows.py pone el mando, el mouse y la lect
     from wii_ecodes import AbsInfo, e
 
 import wii_keyboard
+import wii_pointer
 import wii_sober
 import wii_speaker
 
@@ -52,6 +53,8 @@ MAX_PLAYERS = 4  # los LEDs del Wiimote
 # los botones al juego y anota en LEARN_LOG cada botón apretado o stick movido.
 LEARN = STATE.parent / "learn.json"
 LEARN_LOG = STATE.parent / "learned.jsonl"
+# La ventana calibra el puntero «apuntar»: mientras exista (con su pid vivo) el puente suelta el Motion Plus.
+AIM_CALIBRATING = STATE.parent / "aim-calibrating.json"
 
 # Botones de origen: id -> (código evdev, etiqueta)
 SOURCES = {
@@ -164,6 +167,7 @@ MOUSE_ACTIONS = {
     "vol_up": ((e.KEY_VOLUMEUP,), "Subir volumen"), "vol_down": ((e.KEY_VOLUMEDOWN,), "Bajar volumen"),
     "mute": ((e.KEY_MUTE,), "Silenciar"), "play": ((e.KEY_PLAYPAUSE,), "Reproducir / pausa"),
     "keyboard": ((), "Teclado en pantalla"),
+    "aim_toggle": ((), "Alternar apuntar (Motion Plus) / stick"),
     "alt_tab_prev": ((e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_TAB), "Ventana anterior (Alt+Shift+Tab)"),
     "tab_next": ((e.KEY_LEFTCTRL, e.KEY_TAB), "Pestaña siguiente (Ctrl+Tab)"),
     "tab_prev": ((e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_TAB), "Pestaña anterior (Ctrl+Shift+Tab)"),
@@ -195,7 +199,8 @@ MOUSE_DEFAULTS = {"move": "stick", "speed": 1.0, "invert_gyro_x": False, "invert
                       (["C", "Up"], "vol_up"), (["C", "Down"], "vol_down"), (["C", "A"], "paste"),
                       (["Z", "Right"], "tab_next"), (["Z", "Left"], "tab_prev"), (["Z", "B"], "tab_close"),
                       (["Z", "Up"], "tab_new"), (["Z", "Down"], "tab_reopen"), (["Z", "A"], "copy"),
-                      (["C", "Z"], "play"), (["C", "Z", "B"], "browser_close"))]}
+                      (["C", "Z"], "play"), (["C", "Z", "B"], "browser_close"), (["1", "2"], "aim_toggle"))]}
+AIM_COMBO = {"buttons": ["1", "2"], "action": "aim_toggle"}  # se añade una vez a las configs anteriores
 # Motion Plus: eje evdev -> (eje del stick, invertido). Medido con un RVL-CNT-01-TR:
 # RY = giro izq./der. (derecha da negativo), RZ = punta arriba/abajo (arriba da
 # positivo; en Xbox arriba es negativo). RX (alabeo) no se usa.
@@ -293,6 +298,7 @@ ONCE_WAIT = 15  # con --once, segundos que espera al Wiimote antes de rendirse
 NUNCHUK_SPAN = 128  # el driver da el stick del Nunchuk en -128..127
 NUNCHUK_REST = 25  # más lejos del 0 que esto, el stick no estaba en reposo al conectarlo
 INPUT_CHECK = 0.1  # cada cuánto mirar si apareció un nodo en /dev/input (p. ej. el Nunchuk)
+AIM_ACTIVITY_DPS = 3.0  # apuntando, girar más rápido que esto (°/s) cuenta como usar el Wiimote
 UNPLUG_GRACE = 1.5  # al apagarse el Wiimote se va también el Nunchuk: su aviso espera por si es eso
 BATTERY_LOW = (20, 10)  # avisa al bajar de cada nivel (%), una vez por conexión
 BATTERY_CHECK = 120  # segundos entre lecturas de la batería (cada una le pide su estado al Wiimote)
@@ -393,6 +399,12 @@ def load_config(path=CONFIG):
         cfg["mouse"].setdefault(k, copy.deepcopy(v))
     for k, v in MOUSE_DEFAULTS["buttons"].items():
         cfg["mouse"]["buttons"].setdefault(k, v)
+    # Versiones anteriores: la combinación para alternar «apuntar», una sola vez y si no choca
+    if not cfg["mouse"].get("aim_combo_added"):
+        cfg["mouse"]["aim_combo_added"] = True
+        if not any(c.get("action") == "aim_toggle" for c in cfg["mouse"]["combos"] if isinstance(c, dict)) \
+                and not combo_problem(cfg, AIM_COMBO["buttons"]):
+            cfg["mouse"]["combos"].append(copy.deepcopy(AIM_COMBO))
     # Perfiles por defecto de versiones nuevas: se añaden una sola vez (si los borras, no vuelven).
     # Las configs anteriores al perfil de Steam ya conocían los demás.
     seen = cfg.setdefault("default_profiles_seen", [n for n in DEFAULT_PROFILES if n != STEAM_INPUT])
@@ -724,6 +736,7 @@ class Mouse:
     DPAD_SPEED = (250, 1000)  # px/s de la cruceta al empezar y tras mantenerla 1 s
     PX_PER_DEGREE = 30        # giroscopio: girar el Wiimote 1° mueve el puntero esto con velocidad 1
     WHEEL_REPEAT = (0.4, 0.08)  # s hasta que la rueda se repite al mantener el botón, y entre repeticiones
+    ABS_RANGE = 32767  # puntero absoluto («apuntar»)
 
     def __init__(self):
         # Todas las teclas: el teclado en pantalla usa las que pida la distribución del usuario.
@@ -735,6 +748,7 @@ class Mouse:
         self.velocity = (0.0, 0.0)  # px/s del stick o la cruceta
         self.frac = [0.0, 0.0]      # fracciones de píxel pendientes
         self.last_t = None
+        self.abs_ui = self.abs_last = None  # puntero absoluto, se crea al apuntar por primera vez
 
     def press(self, action, source, on):
         if action not in MOUSE_ACTIONS or action == "none":
@@ -824,6 +838,22 @@ class Mouse:
             wait = min(wait, t - now)
         return max(0.005, wait)
 
+    def absolute(self, fx, fy):
+        """Lleva el puntero a una fracción 0..1 del escritorio entero (todas las pantallas):
+        GNOME, KDE y wlroots reparten así un dispositivo absoluto, como el de una máquina virtual."""
+        if self.abs_ui is None:
+            r = self.ABS_RANGE
+            self.abs_ui = UInput({e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
+                                  e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, r, 0, 0, 0)), (e.ABS_Y, AbsInfo(0, 0, r, 0, 0, 0))]},
+                                 name=MOUSE_NAME + " (apuntar)")
+            self.abs_last = None
+        pos = (round(min(max(fx, 0.0), 1.0) * self.ABS_RANGE), round(min(max(fy, 0.0), 1.0) * self.ABS_RANGE))
+        if pos != self.abs_last:
+            self.abs_last = pos
+            self.abs_ui.write(e.EV_ABS, e.ABS_X, pos[0])
+            self.abs_ui.write(e.EV_ABS, e.ABS_Y, pos[1])
+            self.abs_ui.syn()
+
     def busy(self):
         return any(self.held.values()) or any(self.velocity) or bool(self.switch_mods)
 
@@ -836,6 +866,8 @@ class Mouse:
 
     def close(self):
         self.ui.close()
+        if self.abs_ui:
+            self.abs_ui.close()
 
 
 class Chords:
@@ -1142,6 +1174,9 @@ class Player:
         self.battery_reads = []  # la lectura se hace en otro hilo: puede tardar y frenaría los botones
         self.idle_off = False
         self.last_input = self.last_battery = time.monotonic()
+        self.aim = False        # en modo mouse, el puntero va a donde apunta (Motion Plus)
+        self.aim_ptr = None     # wii_pointer.Pointer con la calibración de este Wiimote
+        self.mp_raw = {}        # última lectura de cada eje del Motion Plus
 
     @property
     def label(self):
@@ -1206,6 +1241,8 @@ class Player:
         # abiertos, el Wiimote envía datos sin parar y gasta más batería.
         p = self.profile
         gyro = self.bridge.mouse_cfg["move"] == "gyro" if self.mouse_mode else p["gyro"] != "none"
+        if self.mouse_mode and self.aim:
+            gyro = not self.bridge.aim_calibrating
         return {NUNCHUK, CLASSIC} | ({ACCEL} if p["tilt"] != "none" else set()) | ({MOTIONPLUS} if gyro else set())
 
     def attach_extras(self, first=False):
@@ -1311,6 +1348,11 @@ class Player:
                         and not self.bridge.learning:
                     i = ev.code == e.ABS_RY
                     self.handle_stick(p["tilt"], i, self.tilt_axes[i].convert(ev.value))
+            elif dev.name == MOTIONPLUS and self.mouse_mode and self.aim_ptr:
+                if ev.type == e.EV_ABS:
+                    self.mp_raw[ev.code] = ev.value
+                elif ev.type == e.EV_SYN and len(self.mp_raw) == 3:
+                    self.aim_sample(ev.timestamp())
             elif ev.type == e.EV_ABS and dev.name == MOTIONPLUS and ev.code in GYRO_AXES:
                 if self.mouse_mode:
                     if self.bridge.mouse_cfg["move"] == "gyro" and self.gyro_pointer(ev.code, ev.value,
@@ -1433,7 +1475,10 @@ class Player:
             return
         if action in FOCUS_ACTIONS:
             b.ignore_focus()
-        if action == "keyboard":
+        if action == "aim_toggle":
+            if on:
+                self.toggle_aim()
+        elif action == "keyboard":
             if on:
                 b.kb.hide() if b.kb.visible else b.show_keyboard()
         elif not (src in ("Up", "Down", "Left", "Right") and self.dpad_moves()):
@@ -1448,7 +1493,10 @@ class Player:
         b = self.bridge
         if action in FOCUS_ACTIONS:
             b.ignore_focus()
-        if action == "keyboard":
+        if action == "aim_toggle":
+            if on:
+                self.toggle_aim()
+        elif action == "keyboard":
             if on:
                 b.kb.hide() if b.kb.visible else b.show_keyboard()
         elif action in SWITCH_ACTIONS:
@@ -1462,6 +1510,7 @@ class Player:
         self.pad.reset()
         self.chords.reset()
         self.mouse_stick = [0.0, 0.0]
+        self.set_aim_pointer()
         self.bridge.rescan = True  # p. ej. abrir el Motion Plus si el puntero va con el giroscopio
         if self.rumble and self.bridge.rumble_on:
             self.rumble.pulse(0.15)
@@ -1473,6 +1522,8 @@ class Player:
         """En modo mouse, la cruceta mueve el puntero si se eligió así o si falta el
         Nunchuk / Motion Plus elegido para moverlo."""
         move = self.bridge.mouse_cfg["move"]
+        if self.aim_ptr:
+            return False
         if move == "stick":
             return NUNCHUK not in self.extras and CLASSIC not in self.extras
         return move == "dpad" or MOTIONPLUS not in self.extras
@@ -1480,7 +1531,7 @@ class Player:
     def mouse_velocity(self, now):
         """Velocidad del puntero (px/s) según el stick o la cruceta; el giroscopio lo mueve aparte."""
         speed = self.bridge.mouse_cfg["speed"]
-        if self.bridge.kb.visible:  # la cruceta y el stick eligen teclas
+        if self.bridge.kb.visible or self.aim_ptr:  # la cruceta y el stick eligen teclas / se apunta
             return 0.0, 0.0
         if self.dpad_moves():
             down = self.down - self.chords.used  # la cruceta de una combinación no mueve el puntero
@@ -1513,12 +1564,60 @@ class Player:
         return dps
 
     def recenter(self):
+        if self.aim_ptr:  # apuntando al centro de la pantalla
+            self.aim_ptr.recenter()
         for g in self.gyro_axes.values():
             g.recenter()
         if self.rumble and self.bridge.rumble_on:
             self.rumble.pulse(0.15)  # aviso de que se recentró
         self.bridge.notify("recenter", f"{self.label}: giroscopio recentrado", player=self)
         print(f"[{self.label}] Giroscopio recentrado")
+
+    def aim_calibration(self):
+        calib = self.bridge.devices.get(self.id, {}).get("aim")
+        return calib if wii_pointer.valid(calib) else None
+
+    def toggle_aim(self):
+        """Modo mouse: alterna entre mover el puntero con el stick/cruceta y apuntar."""
+        b = self.bridge
+        if not self.aim:
+            if not self.aim_calibration():
+                b.notify("mouse", f"{self.label}: falta calibrar el puntero",
+                         "Abre Wii Gamepad → Modo mouse → Calibrar el puntero.", player=self)
+                return
+            if MOTIONPLUS not in self.extras:
+                mp = find(MOTIONPLUS, self.group, skip=self.stale)
+                if mp is None:
+                    b.notify("mouse", f"{self.label}: apuntar necesita el Motion Plus", player=self)
+                    return
+                mp.close()
+        self.aim = not self.aim
+        self.set_aim_pointer()
+        b.rescan = True  # abrir o soltar el Motion Plus
+        if self.rumble and b.rumble_on:
+            self.rumble.pulse(0.15)
+        mode = "apuntar con el Wiimote" if self.aim else "puntero con " + MOUSE_MOVES[b.mouse_cfg["move"]].lower()
+        b.notify("mouse", f"{self.label}: {mode}", player=self)
+        print(f"[{self.label}] Modo mouse: {mode}")
+
+    def set_aim_pointer(self):
+        """Crea o quita el puntero según el modo y la calibración guardada (p. ej. al recalibrar)."""
+        calib = self.aim_calibration() if self.aim and self.mouse_mode and not self.bridge.aim_calibrating else None
+        if calib is None:
+            self.aim_ptr = None
+        elif self.aim_ptr is None or self.aim_ptr.calib_source != calib:
+            self.aim_ptr = wii_pointer.Pointer(calib)
+            self.aim_ptr.calib_source = calib
+        self.mp_raw = {}
+
+    def aim_sample(self, t):
+        ptr = self.aim_ptr
+        raw = (self.mp_raw[e.ABS_RX], self.mp_raw[e.ABS_RY], self.mp_raw[e.ABS_RZ])
+        if ptr.sample(t, raw) > AIM_ACTIVITY_DPS:
+            self.last_input = time.monotonic()  # apuntar también es usar el Wiimote
+        x, y = ptr.position(t)
+        if ptr.engine.bias is not None:
+            self.bridge.mouse.absolute(*ptr.desktop(x, y))
 
     def learn_stick(self, key, axis_id, value):
         """Asistente: avisa una vez cuando el stick se empuja a fondo y otra al volver a soltarlo."""
@@ -1634,6 +1733,7 @@ class Bridge:
         self.full_warned = False
         self.focus_quiet = 0.0  # hasta cuándo no abrir solo el teclado en pantalla
         self.learning = False  # la ventana está detectando botones (ver LEARN)
+        self.aim_calibrating = False  # la ventana está calibrando el puntero (ver AIM_CALIBRATING)
         self.kb = wii_keyboard.Keyboard(mouse.tap, self.keyboard_shortcuts)
         self.sober = wii_sober.Watcher()  # Roblox (Sober) con los mandos apagados
         self.last_sober = -math.inf
@@ -1661,6 +1761,7 @@ class Bridge:
         self.watch_focus()
         for p in self.players.values():
             p.load_profile()
+            p.set_aim_pointer()  # la calibración pudo cambiar
         if not self.players:
             print(f"Perfil por defecto: {cfg['active']}")
         self.state_dirty = True
@@ -1687,6 +1788,22 @@ class Bridge:
                            transient=False)
         else:
             notify_desktop("Roblox ya acepta el Wiimote", "Ábrelo y juega.", transient=False)
+
+    def check_aim_calibrating(self):
+        """¿La ventana está calibrando el puntero? Entonces se le deja el Motion Plus."""
+        try:
+            os.kill(json.loads(AIM_CALIBRATING.read_text())["pid"], 0)
+            on = True
+        except FileNotFoundError:
+            on = False
+        except (OSError, ValueError, KeyError, TypeError):
+            on = False
+            AIM_CALIBRATING.unlink(missing_ok=True)
+        if on != self.aim_calibrating:
+            self.aim_calibrating = on
+            for p in self.players.values():
+                p.set_aim_pointer()
+            self.rescan = True
 
     def check_learning(self):
         """¿Sigue abierto el asistente de la ventana? Si la ventana se cerró sin avisar, se acaba."""
@@ -1913,6 +2030,7 @@ class Bridge:
             if now - last_learn >= INPUT_CHECK:
                 last_learn = now
                 self.check_learning()
+                self.check_aim_calibrating()
             if self.state_dirty:
                 self.write_state()
             watch_fd = self.kb.watch_fd()

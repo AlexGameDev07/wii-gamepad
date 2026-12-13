@@ -87,7 +87,13 @@ class Motor(unittest.TestCase):
         self.assertTrue(e.frozen)
         lecturas(e, 0.5, dps=(15.0, 0.0), t0=t)
         self.assertFalse(e.frozen)
-        self.assertGreater(e.yaw, 5.0)  # se perdió poco del arranque
+        self.assertAlmostEqual(e.yaw, 7.5, delta=0.3)  # no se pierde el arranque
+
+    def test_un_giro_lento_y_parejo_no_es_reposo(self):
+        e = wp.Engine((0, 2), BIAS)
+        lecturas(e, 3.0, dps=(4.0, 0.0), ruido=20)
+        self.assertAlmostEqual(e.yaw, 12.0, delta=0.6)
+        self.assertAlmostEqual(e.bias[0], BIAS[0], delta=30)
 
     def test_ejes_de_otro_wiimote(self):
         e = wp.Engine((1, 2), BIAS)  # un -TR: izq/der = RY
@@ -151,6 +157,30 @@ class Calibracion(unittest.TestCase):
         self.assertFalse(wp.valid({}))
         self.assertFalse(wp.valid({"axes": [0, 0], "matrix": [[1, 0, 0], [0, 1, 0]], "screen": SCREEN}))
         self.assertFalse(wp.valid({"axes": [0, 2], "matrix": [[1, 0, math.nan], [0, 1, 0]], "screen": SCREEN}))
+
+
+class Puente(unittest.TestCase):
+    """El código del puente que lleva las lecturas al puntero absoluto, sin dispositivos reales."""
+
+    def test_lecturas_al_puntero_absoluto(self):
+        from types import SimpleNamespace
+        from evdev import ecodes as e
+        import wii_gamepad as wg
+        calib = {"axes": [0, 2], "bias": [0.0, 0.0, 0.0], "matrix": [[100.0, 0.0, 1000.0], [0.0, -100.0, 500.0]],
+                 "screen": {"connector": "T", "x": 0, "y": 0, "w": 2000, "h": 1000, "desk_w": 4000, "desk_h": 1000}}
+        moves = []
+        player = SimpleNamespace(aim_ptr=wp.Pointer(calib), mp_raw={}, last_input=0.0,
+                                 bridge=SimpleNamespace(mouse=SimpleNamespace(absolute=lambda x, y: moves.append((x, y)))))
+        t = 0.0
+        for i in range(250):  # 1 s quieto, 1 s girando a 5 °/s y medio segundo quieto
+            t += DT
+            rx = 925 if 100 <= i < 200 else 0
+            player.mp_raw = {e.ABS_RX: rx, e.ABS_RY: 0, e.ABS_RZ: 0}
+            wg.Player.aim_sample(player, t)
+        x, y = moves[-1]
+        self.assertAlmostEqual(x * 4000, 1500, delta=25)  # 5° * 100 px/° desde el centro; escritorio de 4000 px
+        self.assertAlmostEqual(y, 0.5, delta=0.01)
+        self.assertGreater(player.last_input, 0)  # girar cuenta como usar el Wiimote
 
 
 if __name__ == "__main__":

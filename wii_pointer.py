@@ -33,7 +33,7 @@ BIAS_LAMBDA = 1.5    # 1/s: qué tan rápido se aprende el sesgo estando congela
 # Reposo de verdad (p. ej. sobre la mesa): ventana de ~1 s con poca variación -> su media es el sesgo
 REST_WINDOW = 100
 REST_RANGE = 450     # unidades: en reposo varía ~300-370
-REST_MAX_JUMP = 2500  # un reposo nuevo no mueve el sesgo más que esto (si no, es un giro lento)
+REST_MAX_JUMP = 300   # unidades (1.6 °/s): un reposo nuevo tan lejos del sesgo es un giro lento y parejo, no reposo
 MAX_DT = 0.2         # s: lecturas más separadas que esto no se suman (se cortó el Bluetooth)
 
 # Calibración
@@ -95,6 +95,7 @@ class Engine:
         self.speed = 0.0  # °/s, suavizada
         self.still_since = None
         self.escape = 0.0
+        self.pending = [0.0, 0.0]  # giro mientras se soltaba la congelación
         self.t = None
         self.median = Median3()
         self.window = []
@@ -128,17 +129,24 @@ class Engine:
         if self.frozen:
             if speed > FREEZE_ENTER:
                 self.escape += speed * dt
+                self.pending[0] += wy * dt
+                self.pending[1] += wp * dt
             if self.speed > FREEZE_EXIT or self.escape > FREEZE_ESCAPE:
+                # se suelta: el giro del arranque también cuenta, así el puntero no se queda atrás
                 self.frozen, self.still_since = False, None
-            else:  # congelado: lo que marque es sesgo
+                self.yaw += self.pending[0]
+                self.pitch += self.pending[1]
+                return speed  # esta lectura ya va en lo pendiente
+            elif speed <= FREEZE_ENTER:  # congelado y quieto: lo que marque es sesgo
                 k = _alpha(BIAS_LAMBDA / (2 * math.pi), dt)
                 for j in self.axes:
                     self.bias[j] += k * (raw[j] - self.bias[j])
+            if self.frozen:
                 return speed
         if self.speed < FREEZE_ENTER:
             self.still_since = self.still_since if self.still_since is not None else t
             if t - self.still_since >= FREEZE_DWELL:
-                self.frozen, self.escape = True, 0.0
+                self.frozen, self.escape, self.pending = True, 0.0, [0.0, 0.0]
         else:
             self.still_since = None
         self.yaw += wy * dt
