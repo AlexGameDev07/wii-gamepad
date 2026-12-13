@@ -132,7 +132,7 @@ WIIMOTE_ALONE_DX = 180  # el Wiimote solo empieza donde termina el Nunchuk
 # --- modo mouse ---------------------------------------------------------------------
 # Las acciones del modo mouse, por tema, para elegirlas en el menú de cada botón.
 ACTION_SECTIONS = (
-    ("Mouse", ("left", "right", "middle", "wheel_up", "wheel_down")),
+    ("Mouse", ("left", "right", "middle", "wheel_up", "wheel_down", "aim_toggle")),
     ("Teclas", ("enter", "esc", "backspace", "space", "tab", "up", "down", "left_key", "right_key", "super",
                 "keyboard")),
     ("Ventanas", ("alt_tab", "alt_tab_prev", "close", "fullscreen", "screenshot")),
@@ -284,3 +284,41 @@ def assign_learned(profile, target, src):
                     profile["buttons"][k] = "none"
             profile["buttons"][src] = target
     return None
+
+
+# --- tutorial del modo mouse (Linux y Windows) ------------------------------------------
+def mouse_tour(cfg, pad="nunchuk", aim=False):
+    """El tutorial del modo mouse con la configuración de ahora (botones con su nombre en el mando):
+    [(emoji, título, texto, página de la barra lateral de Windows o -1)]. aim: con el paso de apuntar
+    con el Motion Plus (solo Linux por ahora)."""
+    m = cfg["mouse"]
+    nombre = lambda src: wg.mouse_button_label(src, pad)  # noqa: E731
+    accion = lambda src: wg.MOUSE_ACTIONS.get(m["buttons"].get(src, "none"), ((), "nada"))[1].lower()  # noqa: E731
+    salir = wg.mouse_toggle_label(cfg["mouse_combo"], pad)
+    mueve = {"stick": "el stick del Nunchuk (o la cruceta si no lo tienes)", "dpad": "la cruceta",
+             "gyro": "la cruceta"}.get(m["move"], "el stick")
+    teclado = next((nombre(s) for s, a in m["buttons"].items() if a == "keyboard" and wg.mouse_pad_has(s, pad)),
+                   None)
+    pasos = [
+        ("🖱️", "¡Tu Wiimote ahora es un mouse!",
+         f"Entraste al modo mouse. Para volver a jugar: {salir.lower()}. El Wiimote vibra al cambiar.", -1),
+        ("👉", "Mover y hacer clic",
+         f"El puntero se mueve con {mueve}. {nombre('A')}: {accion('A')}. "
+         f"{nombre('B')}: {accion('B')}.", -1),
+    ]
+    if teclado:
+        pasos.append(("⌨️", "Escribir sin teclado",
+                      f"Con {teclado} aparece el teclado en pantalla: la cruceta o el stick eligen la tecla, "
+                      "A la escribe y B borra. Home te recuerda todos los atajos.", -1))
+    toggle = next((wg.combo_label(b, pad) for b, a in wg.parse_combos(m["combos"]) if a == "aim_toggle"), None)
+    if aim and pad != "classic" and toggle:
+        recenter = wg.RECENTER_COMBOS.get(cfg["recenter_combo"], wg.RECENTER_COMBOS["none"])
+        pasos.append(("🎯", "Apuntar como en la Wii",
+                      "Con Motion Plus, el puntero va a donde apuntas. Calíbralo una vez en la página Modo mouse, "
+                      "ya a la distancia a la que vas a jugar, y no te acerques ni te alejes hasta que termine. "
+                      f"Después {toggle} alterna entre apuntar y {mueve.split(' (')[0]}."
+                      + (f" Si se corre, apunta al centro de la pantalla y presiona {recenter[1]}." if recenter[0]
+                         else ""), -1))
+    pasos.append(("🛠️", "A tu gusto",
+                  "En la página Modo mouse cambias lo que hace cada botón, la velocidad y tus combinaciones.", 2))
+    return pasos

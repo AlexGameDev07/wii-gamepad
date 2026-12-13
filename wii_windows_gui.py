@@ -43,6 +43,9 @@ CLAVE_INICIO = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NOMBRE_INICIO = "Wii Gamepad"
 MAX_REGISTRO = 200_000  # caracteres del registro que se muestran en la ventana
 
+# Acciones del modo mouse que aún no funcionan en Windows (apuntar necesita el Motion Plus)
+SIN_WINDOWS = {"aim_toggle"}
+
 
 # --- el puente, en otro hilo ------------------------------------------------------------
 
@@ -193,30 +196,7 @@ TOUR_INTRO = [
 ]
 
 
-def tour_mouse(cfg, pad="nunchuk"):
-    """El tutorial del modo mouse con la configuración de ahora (botones con su nombre en el mando)."""
-    m = cfg["mouse"]
-    nombre = lambda src: wg.mouse_button_label(src, pad)  # noqa: E731
-    accion = lambda src: wg.MOUSE_ACTIONS.get(m["buttons"].get(src, "none"), ((), "nada"))[1].lower()  # noqa: E731
-    salir = wg.mouse_toggle_label(cfg["mouse_combo"], pad)
-    mueve = {"stick": "el stick del Nunchuk (o la cruceta si no lo tienes)", "dpad": "la cruceta",
-             "gyro": "la cruceta"}.get(m["move"], "el stick")
-    teclado = next((nombre(s) for s, a in m["buttons"].items() if a == "keyboard" and wg.mouse_pad_has(s, pad)),
-                   None)
-    pasos = [
-        ("🖱️", "¡Tu Wiimote ahora es un mouse!",
-         f"Entraste al modo mouse. Para volver a jugar: {salir.lower()}. El Wiimote vibra al cambiar.", -1),
-        ("👉", "Mover y hacer clic",
-         f"El puntero se mueve con {mueve}. {nombre('A')}: {accion('A')}. "
-         f"{nombre('B')}: {accion('B')}.", -1),
-    ]
-    if teclado:
-        pasos.append(("⌨️", "Escribir sin teclado",
-                      f"Con {teclado} aparece el teclado en pantalla: la cruceta o el stick eligen la tecla, "
-                      "A la escribe y B borra. Home te recuerda todos los atajos.", -1))
-    pasos.append(("🛠️", "A tu gusto",
-                  "En la página Modo mouse cambias lo que hace cada botón, la velocidad y tus combinaciones.", 2))
-    return pasos
+tour_mouse = wl.mouse_tour  # compartido con Linux
 
 
 def pasos_qml(pasos):
@@ -620,7 +600,7 @@ class App(QObject):
 
     @Property("QVariantList", constant=True)
     def mouseActionOptions(self):
-        return [{"id": k, "label": v[1]} for k, v in wg.MOUSE_ACTIONS.items()]
+        return [{"id": k, "label": v[1]} for k, v in wg.MOUSE_ACTIONS.items() if k not in SIN_WINDOWS]
 
     def _get_combo(self):
         return self.cfg["mouse_combo"]
@@ -680,11 +660,12 @@ class App(QObject):
         for titulo, acciones in wl.ACTION_SECTIONS:
             listadas.update(acciones)
             secciones.append((titulo, acciones))
-        resto = [a for a in wg.MOUSE_ACTIONS if a not in listadas and a != "none"]
+        resto = [a for a in wg.MOUSE_ACTIONS if a not in listadas and a != "none" and a not in SIN_WINDOWS]
         if resto:
             secciones.append(("Otras", resto))
         return [{"title": t, "items": [{"id": a, "label": wl.action_short(a), "tip": wg.MOUSE_ACTIONS[a][1]}
-                                       for a in acciones if a in wg.MOUSE_ACTIONS]} for t, acciones in secciones]
+                                       for a in acciones if a in wg.MOUSE_ACTIONS and a not in SIN_WINDOWS]}
+                for t, acciones in secciones]
 
     @Slot(str, str)
     def setMouseSpot(self, src, value):
@@ -721,13 +702,14 @@ class App(QObject):
 
     @Property("QVariantList", constant=True)
     def comboActions(self):
-        return [{"id": k, "label": label} for k, (_, label) in wg.MOUSE_ACTIONS.items() if k != "none"]
+        return [{"id": k, "label": label} for k, (_, label) in wg.MOUSE_ACTIONS.items()
+                if k != "none" and k not in SIN_WINDOWS]
 
     @Slot("QVariantList", str, result=str)
     def addCombo(self, buttons, action):
         """Devuelve el problema o "" si se añadió."""
         buttons = [b for b in buttons if b in wg.SOURCES]
-        if action not in wg.MOUSE_ACTIONS or action == "none":
+        if action not in wg.MOUSE_ACTIONS or action == "none" or action in SIN_WINDOWS:
             return "Elige qué hace"
         if problema := wg.combo_problem(self.cfg, buttons):
             return problema
