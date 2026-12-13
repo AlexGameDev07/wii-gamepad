@@ -7,10 +7,25 @@ Para una versión nueva: sube VERSION y agrega su entrada arriba en RELEASES. Pa
 agrega una entrada a NOTICES con un id que no se haya usado. target dice a dónde lleva «action»:
 "preferences:<página>" (general, alerts o experimental) o "mouse" (la página del modo mouse)."""
 
-VERSION = "1.7.1"
+VERSION = "2.0"
 
 # Cada página: (icono simbólico, título, texto)
 RELEASES = [
+    {"version": "2.0", "title": "Novedades de Wii Gamepad 2.0", "pages": [
+        ("wii-object-select-symbolic", "Apunta como en la Wii",
+         "Con Motion Plus, el puntero del modo mouse va a donde apuntas, sin sensor bar. Calíbralo una vez "
+         "en Modo mouse, a tu distancia de juego, y en modo mouse 1+2 alterna entre apuntar y el stick. "
+         "Si se corre, apunta al centro y presiona B+↓. Por ahora solo en Linux."),
+        ("wii-input-mouse-symbolic", "Fácil de atinar",
+         "Al apuntar el puntero se agranda para verlo de lejos, y con «Clic firme» apretar el botón ya no "
+         "te saca del objetivo. Se cambian en Modo mouse → Al apuntar."),
+        ("wii-applications-games-symbolic", "El giroscopio, en el eje correcto",
+         "Los Wiimotes con el accesorio Motion Plus giraban la cámara con el eje equivocado. Con el puntero "
+         "calibrado, el giroscopio de los perfiles usa los ejes de tu Wiimote."),
+        ("wii-starred-symbolic", "Tutorial del modo mouse",
+         "La primera vez que entras al modo mouse te ofrece un tutorial de un minuto. Vuelve cuando quieras "
+         "desde la página Modo mouse."),
+    ]},
     {"version": "1.7.1", "title": "Novedades de Wii Gamepad 1.7", "pages": [
         ("wii-applications-games-symbolic", "Roblox ya mueve tu personaje",
          "En Linux, Roblox (Sober) trae los mandos desactivados y no veía el Wiimote. Ahora se activan "

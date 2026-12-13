@@ -592,6 +592,8 @@ class BridgeWindows(wg.Bridge):
     abrir(ruta) da un MandoHid o None; rutas() da las rutas HID presentes; esperar(objetos, s)
     espera a que llegue algo. Se pasan aparte para poder probarlo sin Windows."""
 
+    AIM = False  # aún no se lee el Motion Plus en Windows
+
     def __init__(self, pad, mouse, config_path, rutas, abrir, esperar, crear_pad=PadWindows, desconectar=None,
                  identificar=None):
         self.rutas, self.abrir, self.esperar, self.crear_pad = rutas, abrir, esperar, crear_pad
