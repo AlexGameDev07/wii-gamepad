@@ -29,7 +29,12 @@ FREEZE_EXIT = 2.4    # °/s: por encima se suelta
 FREEZE_DWELL = 0.30  # s
 FREEZE_ESCAPE = 0.35  # grados acumulados por encima de FREEZE_ENTER que también lo sueltan
 RATE_CUTOFF = 2.0    # Hz: suavizado de la velocidad que decide la congelación
-BIAS_LAMBDA = 1.5    # 1/s: qué tan rápido se aprende el sesgo estando congelado
+# Sesgo aprendido estando congelado: lento, solo con la mano quieta de verdad y cerca del medido en
+# reposo. Medido: aprenderlo rápido tomaba los frenones de la mano (al subir y bajar el Wiimote) como
+# sesgo y el puntero se iba de lado ~20 px/s.
+BIAS_LAMBDA = 0.05   # 1/s (~20 s)
+BIAS_STILL = 0.5     # aprende solo por debajo de esta fracción del umbral de congelación
+BIAS_MAX_DRIFT = 60  # unidades (0.3 °/s) que puede alejarse del sesgo medido en reposo
 # Reposo de verdad (p. ej. sobre la mesa): ventana de ~1 s con poca variación -> su media es el sesgo
 REST_WINDOW = 100
 REST_RANGE = 450     # unidades: en reposo varía ~300-370
@@ -95,6 +100,7 @@ class Engine:
         self.axes = tuple(axes)
         self.bias = list(bias) if bias else None
         self.trusted = trusted and self.bias is not None
+        self.anchor = list(self.bias) if self.bias else None  # el último sesgo medido en reposo
         # estabilidad: más alta = el puntero se queda quieto aunque la mano tiemble más
         self.enter, self.exit = FREEZE_ENTER * stability, FREEZE_EXIT * stability
         self.yaw = self.pitch = 0.0
@@ -119,6 +125,7 @@ class Engine:
         mean = [sum(r[j] for r in self.window) / len(self.window) for j in range(3)]
         if not self.trusted or all(abs(mean[j] - self.bias[j]) < REST_MAX_JUMP for j in self.axes):
             self.bias, self.trusted = mean, True
+            self.anchor = list(mean)
 
     def sample(self, t, raw):
         """Una lectura del Motion Plus. Devuelve la velocidad de giro en °/s (0 si aún no sabe el sesgo)."""
@@ -144,10 +151,11 @@ class Engine:
                 self.yaw += self.pending[0]
                 self.pitch += self.pending[1]
                 return speed  # esta lectura ya va en lo pendiente
-            elif speed <= self.enter:  # congelado y quieto: lo que marque es sesgo
+            elif speed <= self.enter * BIAS_STILL:  # congelado y quieto de verdad: lo que marque es sesgo
                 k = _alpha(BIAS_LAMBDA / (2 * math.pi), dt)
                 for j in self.axes:
-                    self.bias[j] += k * (raw[j] - self.bias[j])
+                    b = self.bias[j] + k * (raw[j] - self.bias[j])
+                    self.bias[j] = min(max(b, self.anchor[j] - BIAS_MAX_DRIFT), self.anchor[j] + BIAS_MAX_DRIFT)
             if self.frozen:
                 return speed
         if self.speed < self.enter:
