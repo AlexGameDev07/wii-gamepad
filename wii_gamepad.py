@@ -1242,7 +1242,9 @@ class Player:
         p = self.profile
         gyro = self.bridge.mouse_cfg["move"] == "gyro" if self.mouse_mode else p["gyro"] != "none"
         if self.mouse_mode and self.aim:
-            gyro = not self.bridge.aim_calibrating
+            gyro = True
+        if self.bridge.aim_calibrating:  # la ventana calibra el puntero y necesita el Motion Plus
+            gyro = False
         return {NUNCHUK, CLASSIC} | ({ACCEL} if p["tilt"] != "none" else set()) | ({MOTIONPLUS} if gyro else set())
 
     def attach_extras(self, first=False):

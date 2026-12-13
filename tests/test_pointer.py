@@ -89,6 +89,11 @@ class Motor(unittest.TestCase):
         self.assertFalse(e.frozen)
         self.assertAlmostEqual(e.yaw, 7.5, delta=0.3)  # no se pierde el arranque
 
+    def test_un_sesgo_viejo_se_corrige_en_el_primer_reposo(self):
+        e = wp.Engine((0, 2), [b + 1500 for b in BIAS], trusted=False)
+        lecturas(e, 2.0)
+        self.assertAlmostEqual(e.bias[0], BIAS[0], delta=30)
+
     def test_un_giro_lento_y_parejo_no_es_reposo(self):
         e = wp.Engine((0, 2), BIAS)
         lecturas(e, 3.0, dps=(4.0, 0.0), ruido=20)

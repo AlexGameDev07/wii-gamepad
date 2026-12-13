@@ -87,9 +87,12 @@ class OneEuro2D:
 class Engine:
     """Ángulos (yaw, pitch) en grados a partir de las lecturas crudas (rx, ry, rz)."""
 
-    def __init__(self, axes=(0, 2), bias=None):
+    def __init__(self, axes=(0, 2), bias=None, trusted=True):
+        """bias: lectura en reposo. trusted=False (p. ej. la guardada hace días): el primer reposo
+        de verdad la reemplaza aunque haya cambiado mucho."""
         self.axes = tuple(axes)
         self.bias = list(bias) if bias else None
+        self.trusted = trusted and self.bias is not None
         self.yaw = self.pitch = 0.0
         self.frozen = False
         self.speed = 0.0  # °/s, suavizada
@@ -110,8 +113,8 @@ class Engine:
             if max(col) - min(col) >= REST_RANGE:
                 return
         mean = [sum(r[j] for r in self.window) / len(self.window) for j in range(3)]
-        if self.bias is None or all(abs(mean[j] - self.bias[j]) < REST_MAX_JUMP for j in self.axes):
-            self.bias = mean
+        if not self.trusted or all(abs(mean[j] - self.bias[j]) < REST_MAX_JUMP for j in self.axes):
+            self.bias, self.trusted = mean, True
 
     def sample(self, t, raw):
         """Una lectura del Motion Plus. Devuelve la velocidad de giro en °/s (0 si aún no sabe el sesgo)."""
@@ -212,7 +215,7 @@ class Pointer:
 
     def __init__(self, calib):
         """calib: {"axes": [yaw, pitch], "bias": [3], "matrix": [[3], [3]], "screen": {...}}"""
-        self.engine = Engine(calib["axes"], calib.get("bias"))
+        self.engine = Engine(calib["axes"], calib.get("bias"), trusted=False)
         self.matrix = [list(r) for r in calib["matrix"]]
         self.screen = dict(calib["screen"])
         self.filter = OneEuro2D()
