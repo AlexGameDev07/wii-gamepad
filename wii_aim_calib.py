@@ -293,7 +293,9 @@ class Calibrator(Gtk.Window):
             self.pointer = wp.Pointer({"axes": list(self.engine.axes), "bias": self.engine.bias,
                                        "matrix": matrix, "screen": self.screen})
             self.pointer.engine = self.engine  # sigue con el mismo estado
-            self.on_saved(self.pointer.calibration())
+            calib = self.pointer.calibration()
+            calib["bias"] = list(self.bias)  # el medido en la mesa, no el aprendido con el Wiimote en la mano
+            self.on_saved(calib)
             self.msg = ""
             self.go("test")
         else:
