@@ -315,7 +315,23 @@ class Configuracion(unittest.TestCase):
             cfg = wg.default_config()
             del cfg["mouse"]["combos"]
             path.write_text(json.dumps(cfg))
-            self.assertEqual(wg.load_config(path)["mouse"]["combos"], wg.MOUSE_DEFAULTS["combos"])
+            self.assertEqual(wg.load_config(path)["mouse"]["combos"], wg.MOUSE_DEFAULTS["combos"] + [wg.AIM_COMBO])
+
+    def test_alternar_apuntar_se_agrega_una_vez_y_no_en_windows(self):
+        import json
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps(wg.default_config()))
+            cfg = wg.load_config(path)
+            self.assertEqual(sum(c["action"] == "aim_toggle" for c in cfg["mouse"]["combos"]), 1)
+            cfg["mouse"]["combos"] = [c for c in cfg["mouse"]["combos"] if c["action"] != "aim_toggle"]
+            wg.save_config(cfg, path)  # si la borras, no vuelve
+            self.assertFalse(any(c["action"] == "aim_toggle" for c in wg.load_config(path)["mouse"]["combos"]))
+            path.write_text(json.dumps(wg.default_config()))
+            with mock.patch.object(wg, "WINDOWS", True):
+                self.assertFalse(any(c["action"] == "aim_toggle" for c in wg.load_config(path)["mouse"]["combos"]))
 
     def test_etiqueta(self):
         self.assertEqual(wg.combo_label(["Right", "C"]), "Cruceta → + C")

@@ -351,7 +351,8 @@ class Calibrator(Gtk.Window):
                 cr.fill()
         elif self.phase == "step_back":
             self.text(cr, "Toma el Wiimote y aléjate a tu distancia de juego", 44, h / 2 - 40, w)
-            self.text(cr, "Siéntate o párate donde vas a usarlo", 26, h / 2 + 5, w, dim)
+            self.text(cr, "Siéntate o párate donde vas a usarlo, y quédate a esa distancia hasta terminar", 26,
+                      h / 2 + 5, w, dim)
             self.countdown(cr, STEP_BACK, w, h)
         elif self.phase in ("gesture_h", "gesture_v"):
             horizontal = self.phase == "gesture_h"
@@ -365,7 +366,8 @@ class Calibrator(Gtk.Window):
             self.target(cr, x * w, y * h, (0.95, 0.75, 0.2), pause)
             self.text(cr, f"Diana {self.i + 1} de {len(wp.TARGETS)}: apunta al centro y quédate quieto",
                       30, h / 2 - 20, w)
-            self.text(cr, "Anillo gris = espera · anillo verde = midiendo", 22, h / 2 + 20, w, dim)
+            self.text(cr, "No te acerques ni te alejes · anillo gris = espera · anillo verde = midiendo", 22,
+                      h / 2 + 20, w, dim)
         elif self.phase == "test":
             x, y = self.tests[self.i]
             self.target(cr, x * w, y * h, (0.3, 0.8, 1.0), pause)

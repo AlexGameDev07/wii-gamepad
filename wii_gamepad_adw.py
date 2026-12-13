@@ -27,6 +27,7 @@ from evdev import ecodes as e, ff  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wii_aim_calib  # noqa: E402
 import wii_gamepad as wg  # noqa: E402
+import wii_layouts as wl  # noqa: E402
 import wii_mapper as wm  # noqa: E402
 import wii_news as wn  # noqa: E402
 import wii_pair  # noqa: E402
@@ -874,7 +875,7 @@ class MousePage(Adw.NavigationPage):
         if recenter[0]:
             how += f"Si se corre, apunta al centro de la pantalla y presiona {recenter[1]}."
         g = group("Apuntar con el Motion Plus", "El puntero va a donde apuntas con el Wiimote. Se calibra una "
-                  "vez, a la distancia a la que vas a jugar. " + how)
+                  "vez, a la distancia a la que vas a jugar: no te acerques ni te alejes hasta que termine. " + how)
         screens, desk_w, desk_h = wii_aim_calib.monitors()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
         box.append(g)
@@ -992,7 +993,9 @@ class MousePage(Adw.NavigationPage):
 
         narrow(group(
             "Entrar y salir", "El mando pasa de mando de juego a mouse y viceversa (vibra y suena al cambiar).",
-            combo_row("Combinación", toggles, cfg["mouse_combo"], set_combo)))
+            combo_row("Combinación", toggles, cfg["mouse_combo"], set_combo),
+            button_row("Tutorial del modo mouse", "Ver", lambda: self.win.show_mouse_tour(again=True),
+                       "Cómo moverte, hacer clic, escribir y apuntar")))
 
         # El dibujo con lo que hace cada botón
         heading = Gtk.Label(label="Botones", xalign=0, css_classes=["heading"])
@@ -1495,7 +1498,11 @@ class ReleaseDialog(Adw.Dialog):
         for icon, title, body in release["pages"]:
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, valign=Gtk.Align.CENTER, hexpand=True,
                            margin_start=32, margin_end=32)
-            page.append(Gtk.Image(icon_name=icon, pixel_size=72, css_classes=["news-icon"]))
+            if icon.isascii():
+                page.append(Gtk.Image(icon_name=icon, pixel_size=72, css_classes=["news-icon"]))
+            else:  # un emoji (el tutorial del modo mouse)
+                page.append(Gtk.Label(label=f"<span size='48pt'>{GLib.markup_escape_text(icon)}</span>",
+                                      use_markup=True))
             page.append(Gtk.Label(label=title, wrap=True, justify=Gtk.Justification.CENTER, css_classes=["title-2"]))
             page.append(Gtk.Label(label=body, wrap=True, justify=Gtk.Justification.CENTER))
             self.carousel.append(page)
@@ -1593,6 +1600,7 @@ class Window(Adw.ApplicationWindow):
         self.connect("close-request", self.on_close)
         GLib.idle_add(self.show_news)
         self.update_info = None  # la versión nueva de GitHub, si la hay
+        self.tour_open = False  # el tutorial del modo mouse está abierto
         self.check_updates()
 
     # --- datos -----------------------------------------------------------------
@@ -1605,6 +1613,8 @@ class Window(Adw.ApplicationWindow):
         if text != self.state_text:
             self.state = state
             self.refresh()
+            if any(p.get("mouse") for p in self.players()) and self.is_active():
+                self.show_mouse_tour()
         else:
             self.update_bridge()
         return True
@@ -1688,6 +1698,38 @@ class Window(Adw.ApplicationWindow):
         self.highlight()
 
     # --- novedades y avisos ------------------------------------------------------
+    def show_mouse_tour(self, again=False):
+        """El tutorial del modo mouse (el mismo que en Windows). Solo, la primera vez que un Wiimote
+        está en modo mouse con la ventana abierta."""
+        cfg = self.store.cfg
+        seen = cfg["ui"].setdefault("tours", [])
+        if self.tour_open or (not again and "mouse" in seen):
+            return
+        players = self.players()
+        owner = next((p for p in players if p.get("mouse")), players[0] if players else None)
+        pad = wg.mouse_pad_of(owner) if owner else "nunchuk"
+        steps = [(emoji, title, text) for emoji, title, text, _page in wl.mouse_tour(cfg, pad, aim=True)]
+
+        def done():
+            self.tour_open = False
+            if "mouse" not in seen:
+                seen.append("mouse")
+                self.store.save()
+        self.tour_open = True
+        ReleaseDialog({"title": "Modo mouse", "pages": steps}, done).present(self)
+
+    def open_requested_page(self):
+        """El puente pidió abrir una página (p. ej. «Ver cómo» en el aviso del modo mouse)."""
+        try:
+            page = wg.OPEN_PAGE.read_text().strip()
+            wg.OPEN_PAGE.unlink()
+        except OSError:
+            return
+        if page.startswith("mouse"):
+            self.select(("mouse", ""))
+            if page == "mouse-tour":
+                self.show_mouse_tour(again=True)
+
     def show_news(self, again=False):
         release = wn.RELEASES[0] if again else wn.pending_release(self.store.cfg)
         if release:
@@ -1959,6 +2001,7 @@ class App(Adw.Application):
         win = self.get_active_window() or Window(self)
         self.apply_ui()
         win.present()
+        GLib.idle_add(win.open_requested_page)
 
     def apply_ui(self):
         win = self.get_active_window()

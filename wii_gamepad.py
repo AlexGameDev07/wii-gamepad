@@ -18,6 +18,7 @@ import os
 import select
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -57,6 +58,9 @@ LEARN_LOG = STATE.parent / "learned.jsonl"
 AIM_CALIBRATING = STATE.parent / "aim-calibrating.json"
 # Tamaño del cursor de antes de agrandarlo al apuntar, para devolverlo (aunque el puente se cierre de golpe)
 CURSOR_SAVED = STATE.parent / "cursor-size.json"
+OPEN_PAGE = STATE.parent / "open-page"  # el puente le pide a la ventana abrir una página («mouse-tour»)
+# Lo que el puente ya sugirió una vez (no va en la config: la ventana la reescribe entera)
+SUGGESTED = CONFIG.parent / "sugerencias.json"
 AIM_CURSOR_SIZES = {32: "Grande", 48: "Más grande", 64: "Enorme", 96: "Gigante"}
 
 # Botones de origen: id -> (código evdev, etiqueta)
@@ -204,7 +208,7 @@ MOUSE_DEFAULTS = {"move": "stick", "speed": 1.0, "invert_gyro_x": False, "invert
                       (["C", "Up"], "vol_up"), (["C", "Down"], "vol_down"), (["C", "A"], "paste"),
                       (["Z", "Right"], "tab_next"), (["Z", "Left"], "tab_prev"), (["Z", "B"], "tab_close"),
                       (["Z", "Up"], "tab_new"), (["Z", "Down"], "tab_reopen"), (["Z", "A"], "copy"),
-                      (["C", "Z"], "play"), (["C", "Z", "B"], "browser_close"), (["1", "2"], "aim_toggle"))]}
+                      (["C", "Z"], "play"), (["C", "Z", "B"], "browser_close"))]}
 AIM_COMBO = {"buttons": ["1", "2"], "action": "aim_toggle"}  # se añade una vez a las configs anteriores
 # Motion Plus: eje evdev -> (eje del stick, invertido). Medido con un RVL-CNT-01-TR:
 # RY = giro izq./der. (derecha da negativo), RZ = punta arriba/abajo (arriba da
@@ -405,7 +409,7 @@ def load_config(path=CONFIG):
     for k, v in MOUSE_DEFAULTS["buttons"].items():
         cfg["mouse"]["buttons"].setdefault(k, v)
     # Versiones anteriores: la combinación para alternar «apuntar», una sola vez y si no choca
-    if not cfg["mouse"].get("aim_combo_added"):
+    if not WINDOWS and not cfg["mouse"].get("aim_combo_added"):
         cfg["mouse"]["aim_combo_added"] = True
         if not any(c.get("action") == "aim_toggle" for c in cfg["mouse"]["combos"] if isinstance(c, dict)) \
                 and not combo_problem(cfg, AIM_COMBO["buttons"]):
@@ -736,6 +740,8 @@ class Pad:
 class Mouse:
     """Mouse y teclado virtuales del modo mouse. Como en Pad, una acción sigue
     apretada mientras alguna de sus fuentes lo esté."""
+
+    abs_ui = abs_last = None  # puntero absoluto («apuntar», solo Linux)
 
     MAX_SPEED = 1400          # px/s con el stick al tope y velocidad 1
     DPAD_SPEED = (250, 1000)  # px/s de la cruceta al empezar y tras mantenerla 1 s
@@ -1188,6 +1194,9 @@ def disconnect(mac):
 class Player:
     """Un Wiimote con sus accesorios y el mando virtual que maneja."""
 
+    aim = False
+    aim_ptr = None  # puntero «apuntar» (Motion Plus, solo Linux)
+
     def __init__(self, bridge, group, wiimote, number, pad):
         self.bridge, self.group, self.wiimote, self.number, self.pad = bridge, group, wiimote, number, pad
         self.id = device_id(wiimote.path)
@@ -1263,9 +1272,21 @@ class Player:
         span = 100 / max(0.1, p["tilt_sensitivity"])
         self.tilt_axes = (Axis(0, span, 0.15, invert=True), Axis(0, span, 0.15, invert=p["invert_tilt_y"]))
         old = getattr(self, "gyro_axes", {})  # conservar la calibración al recargar
+        self.gyro_map = self.gyro_axes_map()
         self.gyro_axes = {code: Gyro(p["gyro_sensitivity"], inv ^ (i == 1 and p["invert_gyro_y"]),
                                      aim=p["gyro_mode"] == "aim", bias=old[code].bias if code in old else None)
-                          for code, (i, inv) in GYRO_AXES.items()}
+                          for code, (i, inv) in self.gyro_map.items()}
+
+    def gyro_axes_map(self):
+        """Qué eje del Motion Plus es izquierda/derecha y cuál arriba/abajo, y si van al revés.
+        No es igual en todos los Wiimotes: con el puntero calibrado se usa lo que detectó la
+        calibración; si no, lo medido en un RVL-CNT-01-TR (GYRO_AXES)."""
+        calib = self.aim_calibration()
+        if not calib:
+            return GYRO_AXES
+        codes = (e.ABS_RX, e.ABS_RY, e.ABS_RZ)
+        m = calib["matrix"]  # con el sentido de la matriz: girar a la derecha -> puntero a la derecha
+        return {codes[calib["axes"][0]]: (0, m[0][0] < 0), codes[calib["axes"][1]]: (1, m[1][1] < 0)}
 
     # --- accesorios -------------------------------------------------------------
     def wanted(self):
@@ -1387,7 +1408,7 @@ class Player:
                     self.mp_raw[ev.code] = ev.value
                 elif ev.type == e.EV_SYN and len(self.mp_raw) == 3:
                     self.aim_sample(ev.timestamp())
-            elif ev.type == e.EV_ABS and dev.name == MOTIONPLUS and ev.code in GYRO_AXES:
+            elif ev.type == e.EV_ABS and dev.name == MOTIONPLUS and ev.code in self.gyro_map:
                 if self.mouse_mode:
                     if self.bridge.mouse_cfg["move"] == "gyro" and self.gyro_pointer(ev.code, ev.value,
                                                                                       ev.timestamp()):
@@ -1397,7 +1418,7 @@ class Player:
                 if abs(value) > ACTIVITY:
                     self.last_input = time.monotonic()
                 if not self.bridge.learning:
-                    self.handle_stick(p["gyro"], GYRO_AXES[ev.code][0], value)
+                    self.handle_stick(p["gyro"], self.gyro_map[ev.code][0], value)
             elif ev.type == e.EV_SYN:
                 self.pad.syn()
 
@@ -1558,6 +1579,8 @@ class Player:
         self.bridge.rescan = True  # p. ej. abrir el Motion Plus si el puntero va con el giroscopio
         if self.rumble and self.bridge.rumble_on:
             self.rumble.pulse(0.15)
+        if self.mouse_mode:
+            self.bridge.suggest_mouse_tour()
         mode = "Modo mouse" if self.mouse_mode else "Modo mando de juego"
         self.bridge.notify("mouse", f"{self.label}: {mode.lower()}", player=self)
         print(f"[{self.label}] {mode}")
@@ -1597,7 +1620,7 @@ class Player:
 
     def gyro_pointer(self, code, raw, t):
         cfg = self.bridge.mouse_cfg
-        i, inv = GYRO_AXES[code]
+        i, inv = self.gyro_map[code]
         dps, dt = self.gyro_axes[code].rate(raw, t)
         if self.bridge.kb.visible:
             return dps
@@ -1624,6 +1647,8 @@ class Player:
     def toggle_aim(self):
         """Modo mouse: alterna entre mover el puntero con el stick/cruceta y apuntar."""
         b = self.bridge
+        if not b.AIM:
+            return
         if not self.aim:
             if not self.aim_calibration():
                 b.notify("mouse", f"{self.label}: falta calibrar el puntero",
@@ -1765,6 +1790,8 @@ class Bridge:
     """Reparte los Wiimotes conectados entre los mandos virtuales (uno por jugador) y
     comparte entre ellos el mouse virtual y el teclado en pantalla."""
 
+    AIM = True  # se puede apuntar con el Motion Plus (en Windows aún no)
+
     def __init__(self, pad, mouse, config_path):
         self.mouse, self.config_path = mouse, config_path
         # Los mandos virtuales no se cierran al irse su Wiimote: así el juego no pierde el
@@ -1796,7 +1823,7 @@ class Bridge:
         self.mouse_combo = MOUSE_COMBOS.get(cfg["mouse_combo"], MOUSE_COMBOS["none"])[0]
         self.mouse_players = cfg["mouse_players"]
         self.mouse_cfg = cfg["mouse"]
-        self.combos = parse_combos(cfg["mouse"]["combos"])
+        self.combos = [(b, a) for b, a in parse_combos(cfg["mouse"]["combos"]) if self.AIM or a != "aim_toggle"]
         self.rumble_on = cfg["rumble"]
         self.sounds = cfg["sounds"]
         self.speaker_volume = cfg["speaker_volume"] if cfg["speaker"] else None
@@ -1836,6 +1863,35 @@ class Bridge:
                            transient=False)
         else:
             notify_desktop("Roblox ya acepta el Wiimote", "Ábrelo y juega.", transient=False)
+
+    def suggest_mouse_tour(self):
+        """La primera vez en modo mouse: un aviso para ver el tutorial en la ventana."""
+        if WINDOWS or "mouse" in self.cfg["ui"].get("tours", []):
+            return  # (Windows lo muestra en su ventana)
+        try:
+            done = json.loads(SUGGESTED.read_text())
+        except (OSError, ValueError):
+            done = []
+        if not isinstance(done, list) or "mouse_tour" in done:
+            return
+        try:
+            SUGGESTED.parent.mkdir(parents=True, exist_ok=True)
+            SUGGESTED.write_text(json.dumps(done + ["mouse_tour"]))
+        except OSError:
+            return
+        threading.Thread(target=self.offer_mouse_tour, daemon=True).start()
+
+    def offer_mouse_tour(self):
+        if not ask_desktop("Tu Wiimote ahora es un mouse", "¿Primera vez? Te muestro cómo se usa en un minuto.",
+                           "Ver cómo"):
+            return
+        try:
+            OPEN_PAGE.parent.mkdir(parents=True, exist_ok=True)
+            OPEN_PAGE.write_text("mouse-tour")
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve().with_name("wii_gamepad_adw.py"))],
+                             start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
 
     def update_cursor(self):
         """Puntero grande mientras alguien apunta (opción del modo mouse)."""
