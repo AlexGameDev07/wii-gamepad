@@ -624,6 +624,9 @@ def test_aim(tmp):
     """Modo mouse «apuntar»: 1+2 alterna, el Motion Plus mueve el puntero absoluto y B+↓ recentra."""
     print("Apuntar con el Motion Plus")
     cfg_path = quiet_config(tmp, devices={"fake-wiimote-1": {"aim": AIM_CALIB}})
+    cfg = json.loads(cfg_path.read_text())
+    cfg["mouse"]["aim_big_cursor"] = False  # que la prueba no agrande el cursor del escritorio
+    cfg_path.write_text(json.dumps(cfg))
     fake = FakeWiimote()
     b = BridgeProcess(tmp, cfg_path)
     stop = threading.Event()

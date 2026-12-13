@@ -876,8 +876,11 @@ class MousePage(Adw.NavigationPage):
         g = group("Apuntar con el Motion Plus", "El puntero va a donde apuntas con el Wiimote. Se calibra una "
                   "vez, a la distancia a la que vas a jugar. " + how)
         screens, desk_w, desk_h = wii_aim_calib.monitors()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        box.append(g)
+        box.append(self.aim_options())
+        self.aim_box.set_child(box)
         if not screens:
-            self.aim_box.set_child(g)
             return
         saved = {p["id"]: cfg["devices"].get(p["id"], {}).get("aim") for p in players}
         known = [c["screen"]["connector"] for c in saved.values() if wg.wii_pointer.valid(c)]
@@ -900,7 +903,33 @@ class MousePage(Adw.NavigationPage):
                 sub = "Sin calibrar"
             g.add(button_row(p["name"], "Calibrar", lambda _b=None, p=p: self.calibrate(p), subtitle=sub,
                              style="suggested-action" if sub == "Sin calibrar" else None))
-        self.aim_box.set_child(g)
+
+    def aim_options(self):
+        m = self.win.store.cfg["mouse"]
+        save = self.win.store.save
+
+        def set_m(key, delay=False):
+            def changed(value):
+                m[key] = value
+                save(delay)
+                if key == "aim_big_cursor":
+                    size.set_sensitive(value)
+            return changed
+
+        size = combo_row("Tamaño del puntero", wg.AIM_CURSOR_SIZES, m["aim_cursor_size"], set_m("aim_cursor_size"))
+        size.set_sensitive(m["aim_big_cursor"])
+        return group(
+            "Al apuntar", None,
+            switch_row("Puntero grande", m["aim_big_cursor"], set_m("aim_big_cursor"),
+                       "Agranda el puntero mientras apuntas, para verlo de lejos. Al dejar de apuntar vuelve "
+                       "a su tamaño."),
+            size,
+            switch_row("Clic firme", m["aim_click_lock"], set_m("aim_click_lock"),
+                       "Al apretar un botón de clic, el puntero vuelve a donde apuntabas justo antes y se queda "
+                       "quieto un momento: apretar el botón ya no lo saca del objetivo."),
+            scale_row("Estabilidad", 0.5, 3.0, m["aim_stability"], set_m("aim_stability", True),
+                      subtitle="Más alta: el puntero se queda quieto sobre algo aunque la mano tiemble; "
+                      "más baja: responde a movimientos más finos."))
 
     def calibrate(self, player):
         screens, desk_w, desk_h = wii_aim_calib.monitors()
