@@ -25,6 +25,7 @@ import evdev  # noqa: E402
 from evdev import ecodes as e, ff  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wii_aim_calib  # noqa: E402
 import wii_gamepad as wg  # noqa: E402
 import wii_mapper as wm  # noqa: E402
 import wii_news as wn  # noqa: E402
@@ -798,6 +799,9 @@ class MousePage(Adw.NavigationPage):
         self.win = win
         self.pad = None
         self.editor = None
+        self.aim_box = None
+        self.aim_players = []
+        self.aim_screen = 0
         self.wide_editor = True
         header = Adw.HeaderBar()
         self.switcher = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
@@ -853,6 +857,61 @@ class MousePage(Adw.NavigationPage):
             self.win.mouse_pad = None
         if pad != self.pad:
             self.build(pad)
+        elif self.aim_box is not None and self.aim_players != [(p["id"], p["name"]) for p in players]:
+            self.fill_aim()
+
+    # --- apuntar con el Motion Plus -----------------------------------------------------
+    def fill_aim(self):
+        """Calibración del puntero «apuntar» de cada Wiimote conectado."""
+        cfg = self.win.store.cfg
+        players = self.win.players()
+        self.aim_players = [(p["id"], p["name"]) for p in players]
+        toggle = next((wg.combo_label(b, self.pad) for b, a in wg.parse_combos(cfg["mouse"]["combos"])
+                       if a == "aim_toggle"), None)
+        recenter = wg.RECENTER_COMBOS.get(cfg["recenter_combo"], wg.RECENTER_COMBOS["none"])
+        how = (f"En modo mouse, {toggle} alterna entre apuntar y mover el puntero como siempre. " if toggle else
+               "Para usarlo, añade una combinación con «Alternar apuntar» arriba. ")
+        if recenter[0]:
+            how += f"Si se corre, apunta al centro de la pantalla y presiona {recenter[1]}."
+        g = group("Apuntar con el Motion Plus", "El puntero va a donde apuntas con el Wiimote. Se calibra una "
+                  "vez, a la distancia a la que vas a jugar. " + how)
+        screens, desk_w, desk_h = wii_aim_calib.monitors()
+        if not screens:
+            self.aim_box.set_child(g)
+            return
+        saved = {p["id"]: cfg["devices"].get(p["id"], {}).get("aim") for p in players}
+        known = [c["screen"]["connector"] for c in saved.values() if wg.wii_pointer.valid(c)]
+        # la pantalla: la ya calibrada, si no la más grande (la del juego, no la de la laptop)
+        default = next((i for i, sc in enumerate(screens) if known and sc["connector"] == known[0]),
+                       max(range(len(screens)), key=lambda i: screens[i]["w"] * screens[i]["h"]))
+        self.aim_screen = default
+        if len(screens) > 1:
+            g.add(combo_row("Pantalla", {i: sc["label"] for i, sc in enumerate(screens)}, default,
+                            lambda i: setattr(self, "aim_screen", i)))
+        if not players:
+            g.add(Adw.ActionRow(title="Conecta un Wiimote con Motion Plus para calibrarlo"))
+        for p in players:
+            calib = saved[p["id"]]
+            if wg.wii_pointer.valid(calib):
+                sc = calib["screen"]
+                where = next((s["label"] for s in screens if s["connector"] == sc["connector"]), sc["connector"])
+                sub = f"Calibrado en {where}"
+            else:
+                sub = "Sin calibrar"
+            g.add(button_row(p["name"], "Calibrar", lambda _b=None, p=p: self.calibrate(p), subtitle=sub,
+                             style="suggested-action" if sub == "Sin calibrar" else None))
+        self.aim_box.set_child(g)
+
+    def calibrate(self, player):
+        screens, desk_w, desk_h = wii_aim_calib.monitors()
+        screen = screens[min(self.aim_screen, len(screens) - 1)]
+
+        def saved(calib):
+            self.win.store.cfg["devices"].setdefault(player["id"], {})["aim"] = calib
+            self.win.store.save()
+            GLib.idle_add(self.fill_aim)
+
+        wii_aim_calib.Calibrator(self.win, player["id"], player["name"], screen, (desk_w, desk_h), saved)
 
     # --- contenido -------------------------------------------------------------------
     def set_narrow(self, narrow):
@@ -931,6 +990,13 @@ class MousePage(Adw.NavigationPage):
             pointer.add(switch_row("Invertir eje vertical del giroscopio", m["invert_gyro_y"],
                                    set_m("invert_gyro_y")))
         narrow(pointer)
+
+        if pad != "classic":
+            self.aim_box = Adw.Clamp(maximum_size=640)
+            self.content.append(self.aim_box)
+            self.fill_aim()
+        else:
+            self.aim_box = None
 
         keys = [(name("A"), "la escribe"), (name("B"), "borra")]
         if pad != "wiimote":
