@@ -15,7 +15,7 @@ optdepends=('at-spi2-core: on-screen keyboard opens by itself in text fields'
             'libpulse: sounds (paplay)')
 install=wii-gamepad.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('473817213f0d1ccde0647432c48d7844c6988550ee09ebacfb432da6232c461c')
+sha256sums=('9cfb9537dd22a71e8670b57360313fba89b43f529bb50a4662fa4bc1bd64bd59')
 
 package() {
     cd "$pkgname-$pkgver"
