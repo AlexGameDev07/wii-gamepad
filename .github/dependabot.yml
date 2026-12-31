@@ -1,0 +1,10 @@
+# Una vez al mes, un solo PR con las versiones nuevas de las acciones que usa .github/workflows
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      acciones:
+        patterns: ["*"]
