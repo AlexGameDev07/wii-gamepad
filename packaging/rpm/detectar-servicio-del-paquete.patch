@@ -1,0 +1,78 @@
+diff --git a/wii_gamepad.py b/wii_gamepad.py
+index a17ace4..56223df 100755
+--- a/wii_gamepad.py
++++ b/wii_gamepad.py
+@@ -282,6 +282,14 @@ SOUND_EVENTS = {"connect": "Wiimote conectado", "disconnect": "Wiimote apagado o
+                 "recenter": "Giroscopio recentrado", "nunchuk": "Nunchuk o Classic conectado / desconectado",
+                 "mouse": "Modo mouse activado / desactivado"}
+ SOUND_DIRS = [CONFIG.parent / "sonidos", Path(__file__).resolve().parent / "sonidos"]  # los del usuario primero
++
++
++def service_installed():
++    """Si el puente arranca solo: por install.sh --service (carpeta del usuario) o por un paquete."""
++    user = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
++    return any((d / "wii-gamepad.service").exists() for d in (user, Path("/usr/lib/systemd/user")))
++
++
+ SOUND_EXTS = {".wav", ".mp3", ".ogg", ".oga", ".flac", ".opus"}
+ GLOBAL_OPTIONS = {"idle_timeout_min": 10, "recenter_combo": "B+Down", "rumble": True,
+                   "mouse_combo": "+-", "mouse": MOUSE_DEFAULTS,
+diff --git a/wii_gamepad_adw.py b/wii_gamepad_adw.py
+index ea9fb5e..4a66533 100644
+--- a/wii_gamepad_adw.py
++++ b/wii_gamepad_adw.py
+@@ -7,7 +7,6 @@ preferencias. Se adapta al ancho de la ventana y sigue el tema del sistema."""
+ import copy
+ import json
+ import math
+-import os
+ import subprocess
+ import sys
+ import threading
+@@ -36,7 +35,6 @@ import wii_update  # noqa: E402
+ 
+ APP_ID = "io.github.alexgamedev07.WiiGamepad"
+ VERSION = wn.VERSION
+-SERVICE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user" / "wii-gamepad.service"
+ THEMES = {"system": "Como el sistema", "light": "Claro", "dark": "Oscuro"}
+ # Colores de los botones del mando Xbox (paleta de GNOME)
+ XBOX_COLORS = {"A": "#2ec27e", "B": "#e01b24", "X": "#3584e4", "Y": "#f6d32d"}
+@@ -1758,7 +1756,7 @@ class Window(Adw.ApplicationWindow):
+         packaged = wii_update.install_kind() == wii_update.PACKAGE
+         row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+         row.append(Gtk.Label(label=f"Wii Gamepad {info['version']} disponible", xalign=0, css_classes=["heading"]))
+-        row.append(Gtk.Label(label=(f"Tienes la {VERSION}. Actualízala con tu gestor de paquetes (AUR)."
++        row.append(Gtk.Label(label=(f"Tienes la {VERSION}. Actualízala con tu gestor de paquetes."
+                                     if packaged else f"Tienes la {VERSION}. Se instala sola en un momento."),
+                              xalign=0, wrap=True, max_width_chars=36))
+         buttons = Gtk.Box(spacing=6, halign=Gtk.Align.END)
+@@ -1920,7 +1918,7 @@ class Window(Adw.ApplicationWindow):
+     # --- puente -----------------------------------------------------------------
+     def update_bridge(self):
+         running = self.state is not None
+-        auto = SERVICE.exists()  # instalado con install.sh --service (o el paquete)
++        auto = wg.service_installed()
+         mine = self.bridge is not None and self.bridge.poll() is None
+         for c in ("off", "waiting"):
+             self.bridge_dot.remove_css_class(c)
+diff --git a/wii_gamepad_gui.py b/wii_gamepad_gui.py
+index 6e2d105..e6147e3 100644
+--- a/wii_gamepad_gui.py
++++ b/wii_gamepad_gui.py
+@@ -22,7 +22,6 @@ import wii_news as wn  # noqa: E402
+ 
+ BG, PANEL, FG, MUTED, ACCENT, OFF = "#1e1f26", "#2a2c36", "#e8e8ee", "#9a9cab", "#3fa7ff", "#3a3d4a"
+ XBOX_COLORS = {"A": "#4caf50", "B": "#f44336", "X": "#2196f3", "Y": "#ffc107"}
+-SERVICE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user" / "wii-gamepad.service"
+ IDLE_OPTIONS = wg.IDLE_OPTIONS
+ 
+ 
+@@ -774,7 +773,7 @@ class App(tk.Tk):
+ 
+     def update_bridge(self):
+         running = self.bridge_running()
+-        auto = SERVICE.exists()  # instalado con install.sh --service
++        auto = wg.service_installed()
+         self.bridge_btn.configure(text="Detener puente" if running and self.bridge else
+                                   "Puente activo" if running else "Automático" if auto else "Iniciar puente",
+                                   state="disabled" if (running or auto) and not self.bridge else "normal")

@@ -282,6 +282,14 @@ SOUND_EVENTS = {"connect": "Wiimote conectado", "disconnect": "Wiimote apagado o
                 "recenter": "Giroscopio recentrado", "nunchuk": "Nunchuk o Classic conectado / desconectado",
                 "mouse": "Modo mouse activado / desactivado"}
 SOUND_DIRS = [CONFIG.parent / "sonidos", Path(__file__).resolve().parent / "sonidos"]  # los del usuario primero
+
+
+def service_installed():
+    """Si el puente arranca solo: por install.sh --service (carpeta del usuario) o por un paquete."""
+    user = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+    return any((d / "wii-gamepad.service").exists() for d in (user, Path("/usr/lib/systemd/user")))
+
+
 SOUND_EXTS = {".wav", ".mp3", ".ogg", ".oga", ".flac", ".opus"}
 GLOBAL_OPTIONS = {"idle_timeout_min": 10, "recenter_combo": "B+Down", "rumble": True,
                   "mouse_combo": "+-", "mouse": MOUSE_DEFAULTS,

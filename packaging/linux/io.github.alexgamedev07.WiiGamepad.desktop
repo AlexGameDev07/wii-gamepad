@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Wii Gamepad
+GenericName=Controller Settings
+GenericName[es]=Configuración del mando
+Comment=Set up a Wii Remote and Nunchuk as an Xbox controller
+Comment[es]=Configura el Wiimote y el Nunchuk como mando de Xbox
+Keywords=wii;wiimote;nunchuk;controller;gamepad;joystick;remap;nintendo;
+Keywords[es]=wii;wiimote;nunchuk;mando;control;controles;gamepad;joystick;botones;nintendo;
+Exec=wii-gamepad-config
+Icon=wii-gamepad
+StartupWMClass=Wii-gamepad
+Terminal=false
+Categories=Game;

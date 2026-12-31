@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.alexgamedev07.WiiGamepad</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Wii Gamepad</name>
+  <summary>Use a Wii Remote as an Xbox 360 controller</summary>
+  <summary xml:lang="es">Usa un Wiimote como mando de Xbox 360</summary>
+  <developer id="io.github.alexgamedev07">
+    <name>AlexDev07</name>
+  </developer>
+  <description>
+    <p>Play your PC games with a Wii Remote, alone or with a Nunchuk, Classic Controller or Classic Controller Pro. Games see a regular Xbox 360 controller.</p>
+    <p xml:lang="es">Juega en la PC con un Wiimote, solo o con Nunchuk, Classic Controller o Classic Controller Pro. Los juegos ven un mando de Xbox 360 normal.</p>
+    <ul>
+      <li>Remap every button on a drawing of the controller, with one profile per game</li>
+      <li xml:lang="es">Cambia cada botón sobre un dibujo del mando, con un perfil por juego</li>
+      <li>Rumble, and gyro aiming with Motion Plus</li>
+      <li xml:lang="es">Vibración, y apuntado con giroscopio con el Motion Plus</li>
+      <li>Mouse mode with an on-screen keyboard</li>
+      <li xml:lang="es">Modo mouse con teclado en pantalla</li>
+      <li>Up to four Wii Remotes at once</li>
+      <li xml:lang="es">Hasta cuatro Wiimotes a la vez</li>
+    </ul>
+    <p>The interface is currently in Spanish only.</p>
+    <p xml:lang="es">Por ahora la interfaz está solo en español.</p>
+  </description>
+  <launchable type="desktop-id">io.github.alexgamedev07.WiiGamepad.desktop</launchable>
+  <url type="homepage">https://github.com/AlexGameDev07/wii-gamepad</url>
+  <url type="bugtracker">https://github.com/AlexGameDev07/wii-gamepad/issues</url>
+  <url type="donation">https://ko-fi.com/alexdev07</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A connected Wii Remote, drawn live</caption>
+      <image>https://raw.githubusercontent.com/AlexGameDev07/wii-gamepad/v2.0/docs/ventana.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Profile editor</caption>
+      <image>https://raw.githubusercontent.com/AlexGameDev07/wii-gamepad/v2.0/docs/perfil.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Mouse mode</caption>
+      <image>https://raw.githubusercontent.com/AlexGameDev07/wii-gamepad/v2.0/docs/modo-mouse.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="2.0" date="2026-12-13"/>
+  </releases>
+</component>

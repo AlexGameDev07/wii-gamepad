@@ -7,7 +7,6 @@ preferencias. Se adapta al ancho de la ventana y sigue el tema del sistema."""
 import copy
 import json
 import math
-import os
 import subprocess
 import sys
 import threading
@@ -36,7 +35,6 @@ import wii_update  # noqa: E402
 
 APP_ID = "io.github.alexgamedev07.WiiGamepad"
 VERSION = wn.VERSION
-SERVICE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user" / "wii-gamepad.service"
 THEMES = {"system": "Como el sistema", "light": "Claro", "dark": "Oscuro"}
 # Colores de los botones del mando Xbox (paleta de GNOME)
 XBOX_COLORS = {"A": "#2ec27e", "B": "#e01b24", "X": "#3584e4", "Y": "#f6d32d"}
@@ -1758,7 +1756,7 @@ class Window(Adw.ApplicationWindow):
         packaged = wii_update.install_kind() == wii_update.PACKAGE
         row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         row.append(Gtk.Label(label=f"Wii Gamepad {info['version']} disponible", xalign=0, css_classes=["heading"]))
-        row.append(Gtk.Label(label=(f"Tienes la {VERSION}. Actualízala con tu gestor de paquetes (AUR)."
+        row.append(Gtk.Label(label=(f"Tienes la {VERSION}. Actualízala con tu gestor de paquetes."
                                     if packaged else f"Tienes la {VERSION}. Se instala sola en un momento."),
                              xalign=0, wrap=True, max_width_chars=36))
         buttons = Gtk.Box(spacing=6, halign=Gtk.Align.END)
@@ -1920,7 +1918,7 @@ class Window(Adw.ApplicationWindow):
     # --- puente -----------------------------------------------------------------
     def update_bridge(self):
         running = self.state is not None
-        auto = SERVICE.exists()  # instalado con install.sh --service (o el paquete)
+        auto = wg.service_installed()
         mine = self.bridge is not None and self.bridge.poll() is None
         for c in ("off", "waiting"):
             self.bridge_dot.remove_css_class(c)

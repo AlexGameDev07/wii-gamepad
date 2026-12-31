@@ -22,7 +22,6 @@ import wii_news as wn  # noqa: E402
 
 BG, PANEL, FG, MUTED, ACCENT, OFF = "#1e1f26", "#2a2c36", "#e8e8ee", "#9a9cab", "#3fa7ff", "#3a3d4a"
 XBOX_COLORS = {"A": "#4caf50", "B": "#f44336", "X": "#2196f3", "Y": "#ffc107"}
-SERVICE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user" / "wii-gamepad.service"
 IDLE_OPTIONS = wg.IDLE_OPTIONS
 
 
@@ -774,7 +773,7 @@ class App(tk.Tk):
 
     def update_bridge(self):
         running = self.bridge_running()
-        auto = SERVICE.exists()  # instalado con install.sh --service
+        auto = wg.service_installed()
         self.bridge_btn.configure(text="Detener puente" if running and self.bridge else
                                   "Puente activo" if running else "Automático" if auto else "Iniciar puente",
                                   state="disabled" if (running or auto) and not self.bridge else "normal")

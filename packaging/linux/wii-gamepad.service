@@ -1,0 +1,8 @@
+[Unit]
+Description=Wiimote + Nunchuk como mando Xbox 360
+
+[Service]
+ExecStart=/usr/bin/wii-gamepad --once
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=3
